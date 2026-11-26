@@ -1,4 +1,5 @@
 #include "validators.hpp"
+#include "clipshield/detector.hpp"
 
 #include <array>
 #include <cmath>
@@ -221,6 +222,155 @@ bool IsValidJwtStructure(std::string_view token) noexcept {
     const std::size_t payload_len = dots[1] - dots[0] - 1;
     const std::size_t sig_len = token.size() - dots[1] - 1;
     return header_len >= 8 && payload_len >= 8 && sig_len >= 8;
+}
+
+namespace {
+
+int DecodeBase64Value(unsigned char ch) noexcept {
+    if (ch >= 'A' && ch <= 'Z') return ch - 'A';
+    if (ch >= 'a' && ch <= 'z') return (ch - 'a') + 26;
+    if (ch >= '0' && ch <= '9') return (ch - '0') + 52;
+    if (ch == '+') return 62;
+    if (ch == '/') return 63;
+    return -1;
+}
+
+char ToLowerAsciiLocal(char ch) noexcept {
+    if (ch >= 'A' && ch <= 'Z') {
+        return static_cast<char>(ch + ('a' - 'A'));
+    }
+    return ch;
+}
+
+bool EqualsIgnoreCaseLocal(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (ToLowerAsciiLocal(a[i]) != ToLowerAsciiLocal(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ContainsIgnoreCaseLocal(std::string_view text, std::string_view needle) noexcept {
+    if (needle.empty() || text.size() < needle.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i + needle.size() <= text.size(); ++i) {
+        if (EqualsIgnoreCaseLocal(text.substr(i, needle.size()), needle)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct ScopedWipeGuard {
+    std::string& buffer;
+    ~ScopedWipeGuard() noexcept {
+        clipshield::SecureWipeString(buffer);
+    }
+};
+
+} // namespace
+
+bool IsValidBasicAuthPayload(std::string_view base64_token) {
+    if (base64_token.size() < 8 || (base64_token.size() % 4) != 0) {
+        return false;
+    }
+
+    std::size_t padding = 0;
+    if (base64_token[base64_token.size() - 1] == '=') {
+        ++padding;
+        if (base64_token[base64_token.size() - 2] == '=') {
+            ++padding;
+        }
+    }
+
+    std::string decoded;
+    decoded.reserve((base64_token.size() / 4) * 3);
+    ScopedWipeGuard guard{decoded};
+
+    for (std::size_t i = 0; i < base64_token.size(); i += 4) {
+        const bool is_last = (i + 4 == base64_token.size());
+        std::array<int, 4> vals{};
+        for (std::size_t j = 0; j < 4; ++j) {
+            const char ch = base64_token[i + j];
+            if (ch == '=') {
+                if (!is_last || (j < 2) || (j == 2 && base64_token[i + 3] != '=')) {
+                    return false;
+                }
+                vals[j] = 0;
+            } else {
+                const int v = DecodeBase64Value(static_cast<unsigned char>(ch));
+                if (v < 0) {
+                    return false;
+                }
+                vals[j] = v;
+            }
+        }
+
+        const unsigned int triple =
+            (static_cast<unsigned int>(vals[0]) << 18U) |
+            (static_cast<unsigned int>(vals[1]) << 12U) |
+            (static_cast<unsigned int>(vals[2]) << 6U) |
+            static_cast<unsigned int>(vals[3]);
+
+        decoded.push_back(static_cast<char>((triple >> 16U) & 0xFFU));
+        if (!is_last || padding < 2) {
+            decoded.push_back(static_cast<char>((triple >> 8U) & 0xFFU));
+        }
+        if (!is_last || padding == 0) {
+            decoded.push_back(static_cast<char>(triple & 0xFFU));
+        }
+    }
+
+    if (decoded.size() < 6) {
+        return false;
+    }
+
+    for (unsigned char ch : decoded) {
+        if (ch < 0x20 || ch == 0x7F) {
+            return false;
+        }
+    }
+
+    const std::size_t colon = decoded.find(':');
+    if (colon == std::string::npos) {
+        return false;
+    }
+
+    const std::size_t left_len = colon;
+    const std::size_t right_len = decoded.size() - colon - 1;
+    if (left_len == 0 && right_len < 5) {
+        return false;
+    }
+    if (right_len == 0 && left_len < 5) {
+        return false;
+    }
+
+    static constexpr std::array<std::string_view, 7> kDummyPairs = {
+        "user:pass", "user:password", "admin:admin", "admin:password",
+        "foo:bar", "test:test", "username:password"
+    };
+    for (std::string_view dummy : kDummyPairs) {
+        if (EqualsIgnoreCaseLocal(decoded, dummy)) {
+            return false;
+        }
+    }
+
+    static constexpr std::array<std::string_view, 7> kDummyWords = {
+        "example", "changeme", "placeholder", "your_token", "your_pass",
+        "<base64>", "${"
+    };
+    for (std::string_view word : kDummyWords) {
+        if (ContainsIgnoreCaseLocal(decoded, word)) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 } // namespace clipshield::detail

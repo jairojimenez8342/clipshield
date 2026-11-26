@@ -44,3 +44,12 @@ jobs:
 
       - name: Run Unit Tests & Latency Benchmark
         run: ctest --test-dir build --output-on-failure
+
+      - name: Configure CMake (g++ C++20 + ASan)
+        run: cmake -S . -B build_asan -DCMAKE_BUILD_TYPE=Debug -DCLIPSHIELD_ENABLE_ASAN=ON
+
+      - name: Build (ASan)
+        run: cmake --build build_asan -j
+
+      - name: Run Unit Tests & Latency Benchmark (ASan)
+        run: ctest --test-dir build_asan --output-on-failure

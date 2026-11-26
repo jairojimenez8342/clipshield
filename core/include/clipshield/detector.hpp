@@ -25,12 +25,14 @@ enum class FindingType {
     ApiKey,
     JwtToken,
     BearerToken,
+    BasicAuth,
     UriCredential,
     EnvSecret,
     CreditCard,
     Iban,
     SpanishDniNie,
-    Email
+    Email,
+    PhoneNumber
 };
 
 enum class Severity {
@@ -84,12 +86,14 @@ struct DetectorConfig {
     bool detect_api_keys = true;
     bool detect_jwts = true;
     bool detect_bearer_tokens = true;
+    bool detect_basic_auth = true;
     bool detect_uri_credentials = true;
     bool detect_env_secrets = true;
     bool detect_credit_cards = true;
     bool detect_ibans = true;
     bool detect_spanish_dni_nie = true;
     bool detect_emails = true;
+    bool detect_phones = true;
     double min_bearer_entropy = 2.6;
     double min_env_entropy = 2.6;
     std::size_t max_input_bytes = kDefaultMaxInputBytes; // 0 disables size cap

@@ -10,6 +10,18 @@
 
 namespace {
 
+#if defined(__SANITIZE_ADDRESS__)
+constexpr bool kIsAsanBuild = true;
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+constexpr bool kIsAsanBuild = true;
+#  else
+constexpr bool kIsAsanBuild = false;
+#  endif
+#else
+constexpr bool kIsAsanBuild = false;
+#endif
+
 int g_failures = 0;
 
 void Expect(bool condition, const char* label) {
@@ -330,6 +342,83 @@ void TestSecureWipeAndRestoreMapClear() {
     Expect(san.findings.empty(), "ClearSecrets clears findings");
 }
 
+void TestBasicAuthDetection() {
+    // Positive cases: standard user:pass, lowercase/quoted API key:, and ":pat" empty user.
+    const std::string valid_headers =
+        "Authorization: Basic YWRtaW46UzNjcjN0UGFzczk5\n"
+        "authorization = \"basic c2tfbGl2ZV9rZXk6\"\n"
+        "Authorization: Basic Om15X3NlY3JldF9wYXRfMTIz\n";
+
+    const auto san = clipshield::SanitizeText(valid_headers);
+    Expect(san.findings.size() == 3, "Should detect 3 valid BasicAuth credentials including :pat");
+    if (san.findings.size() == 3) {
+        Expect(san.findings[0].type == clipshield::FindingType::BasicAuth, "First is BasicAuth");
+        Expect(san.findings[1].type == clipshield::FindingType::BasicAuth, "Second is BasicAuth");
+        Expect(san.findings[2].type == clipshield::FindingType::BasicAuth, "Third (:pat) is BasicAuth");
+    }
+    Expect(
+        san.sanitized_text ==
+            "Authorization: Basic [BASIC_AUTH_1]\n"
+            "authorization = \"basic [BASIC_AUTH_2]\"\n"
+            "Authorization: Basic [BASIC_AUTH_3]\n",
+        "BasicAuth sanitization preserves header prefix and quotes");
+    Expect(
+        clipshield::RestoreText(san.sanitized_text, san.restore_map) == valid_headers,
+        "BasicAuth restore round-trip exact");
+
+    // Negative / trap cases: prose, dummy docs examples, missing ':', placeholder, bad length.
+    const std::string negative_basic =
+        "Authorization: Basic authentication\n"
+        "Authorization: Basic dXNlcjpwYXNz\n"
+        "Authorization: Basic YWRtaW46YWRtaW4=\n"
+        "Authorization: Basic SGVsbG9Xb3JsZDEy\n"
+        "Authorization: Basic <base64>\n"
+        "Authorization: Basic Og==\n";
+    const auto neg = clipshield::ScanText(negative_basic);
+    Expect(neg.findings.empty(), "Dummy/prose/non-credential Basic headers must yield 0 findings");
+}
+
+void TestPhoneNumberDetection() {
+    // Positive cases: international E.164 (with trailing sentence paren) + contextual Spanish locals + UTF-8 MÓVIL.
+    const std::string positive_phones =
+        "Call (call +34 612 345 678) or +1 (555) 234-5678 or +44 20 7946 0958.\n"
+        "tel: 612 345 678\n"
+        "M\xC3\x93VIL: 699-123-456\n"
+        "m\xC3\xB3vil: 711 22 33 44\n"
+        "whatsapp: 965123456\n";
+
+    const auto san = clipshield::SanitizeText(positive_phones);
+    Expect(san.findings.size() == 7, "Should detect 3 international and 4 contextual Spanish phones");
+    Expect(
+        san.sanitized_text ==
+            "Call (call [PHONE_1]) or [PHONE_2] or [PHONE_3].\n"
+            "tel: [PHONE_4]\n"
+            "M\xC3\x93VIL: [PHONE_5]\n"
+            "m\xC3\xB3vil: [PHONE_6]\n"
+            "whatsapp: [PHONE_7]\n",
+        "Phone sanitization preserves outer parentheses, punctuation, and labels");
+    Expect(
+        clipshield::RestoreText(san.sanitized_text, san.restore_map) == positive_phones,
+        "Phone restore round-trip exact");
+
+    // Negative / trap cases: bare numbers, hotel: trap, newline break, invalid prefix, 10-digit local, coords, math.
+    const std::string negative_phones =
+        "Bare numbers: 612345678, 912 345 678, 1732657200, order 9876543210\n"
+        "hotel: 612345678\n"
+        "tel:\n612345678\n"
+        "tel: 512345678\n"
+        "tel: 6123456789\n"
+        "+34612345678901234\n"
+        "+3412345\n"
+        "+012345678\n"
+        "+38.34521234\n"
+        "sum+12345678\n"
+        "+1732657200ms\n"
+        "+1 (555 234-5678\n";
+    const auto neg = clipshield::ScanText(negative_phones);
+    Expect(neg.findings.empty(), "Phone trap corpus must yield 0 findings");
+}
+
 void TestPerformanceUnderFiveMilliseconds() {
     std::string payload;
     payload.reserve(8192);
@@ -358,8 +447,10 @@ void TestPerformanceUnderFiveMilliseconds() {
 
     const double total_ms = std::chrono::duration<double, std::milli>(end - start).count();
     const double avg_ms = total_ms / static_cast<double>(kIterations);
-    std::cout << "[Benchmark] ~8 KB payload SanitizeText avg: " << avg_ms << " ms\n";
-    Expect(avg_ms < 5.0, "Average clipboard event analysis must remain under 5.0 ms");
+    constexpr double kMaxAllowedMs = kIsAsanBuild ? 25.0 : 5.0;
+    std::cout << "[Benchmark] ~8 KB payload SanitizeText avg: " << avg_ms
+              << " ms (limit: " << kMaxAllowedMs << " ms)\n";
+    Expect(avg_ms < kMaxAllowedMs, "Average clipboard event analysis must remain within latency budget");
 }
 
 } // namespace
@@ -381,6 +472,8 @@ int main() {
     TestPlaceholderCollisionAvoidance();
     TestSinglePassRestoreAndUnclosedBrackets();
     TestSecureWipeAndRestoreMapClear();
+    TestBasicAuthDetection();
+    TestPhoneNumberDetection();
     TestPerformanceUnderFiveMilliseconds();
 
     if (g_failures == 0) {

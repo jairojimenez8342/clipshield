@@ -276,9 +276,15 @@ bool IsBearerTokenChar(char ch) noexcept {
            ch == '~' || ch == '+' || ch == '/' || ch == '=';
 }
 
-void ScanBearerTokens(
+bool IsBase64TokenChar(char ch) noexcept {
+    return IsAsciiAlnum(ch) || ch == '+' || ch == '/' || ch == '=';
+}
+
+void ScanAuthorizationHeaders(
     std::string_view text,
-    double min_entropy,
+    bool detect_bearer,
+    bool detect_basic,
+    double min_bearer_entropy,
     std::vector<Candidate>& out) {
     static constexpr std::string_view kHeader = "Authorization";
 
@@ -301,10 +307,20 @@ void ScanBearerTokens(
         if (cursor < text.size() && (text[cursor] == '"' || text[cursor] == '\'')) {
             ++cursor;
         }
-        if (!StartsWithIgnoreCase(text.substr(cursor), "Bearer")) {
+
+        const std::string_view after_header = text.substr(cursor);
+        bool is_bearer = false;
+        bool is_basic = false;
+        if (detect_bearer && StartsWithIgnoreCase(after_header, "Bearer")) {
+            is_bearer = true;
+            cursor += 6;
+        } else if (detect_basic && StartsWithIgnoreCase(after_header, "Basic")) {
+            is_basic = true;
+            cursor += 5;
+        } else {
             continue;
         }
-        cursor += 6;
+
         if (cursor >= text.size() || (text[cursor] != ' ' && text[cursor] != '\t')) {
             continue;
         }
@@ -313,38 +329,67 @@ void ScanBearerTokens(
         }
 
         const std::size_t token_start = cursor;
-        while (cursor < text.size() && IsBearerTokenChar(text[cursor])) {
-            ++cursor;
-        }
-        while (cursor > token_start && text[cursor - 1] == '.') {
-            --cursor;
-        }
+        if (is_bearer) {
+            while (cursor < text.size() && IsBearerTokenChar(text[cursor])) {
+                ++cursor;
+            }
+            while (cursor > token_start && text[cursor - 1] == '.') {
+                --cursor;
+            }
 
-        const std::size_t token_len = cursor - token_start;
-        if (token_len < 16) {
-            continue;
-        }
+            const std::size_t token_len = cursor - token_start;
+            if (token_len < 16) {
+                continue;
+            }
 
-        const std::string_view token = text.substr(token_start, token_len);
-        if (IsPlaceholderValue(token) || IsUuidLike(token)) {
-            continue;
-        }
-        if (ComputeShannonEntropy(token) < min_entropy) {
-            continue;
-        }
+            const std::string_view token = text.substr(token_start, token_len);
+            if (IsPlaceholderValue(token) || IsUuidLike(token)) {
+                continue;
+            }
+            if (ComputeShannonEntropy(token) < min_bearer_entropy) {
+                continue;
+            }
 
-        out.push_back(Candidate{
-            Finding{
-                FindingType::BearerToken,
-                Severity::High,
-                token_start,
-                token_len,
-                "Authorization Bearer Token",
-                std::string(token)
-            },
-            88
-        });
-        i = cursor;
+            out.push_back(Candidate{
+                Finding{
+                    FindingType::BearerToken,
+                    Severity::High,
+                    token_start,
+                    token_len,
+                    "Authorization Bearer Token",
+                    std::string(token)
+                },
+                88
+            });
+            i = cursor;
+        } else if (is_basic) {
+            while (cursor < text.size() && IsBase64TokenChar(text[cursor])) {
+                ++cursor;
+            }
+
+            const std::size_t token_len = cursor - token_start;
+            if (token_len < 8 || !HasRightBoundary(text, cursor)) {
+                continue;
+            }
+
+            const std::string_view token = text.substr(token_start, token_len);
+            if (!IsValidBasicAuthPayload(token)) {
+                continue;
+            }
+
+            out.push_back(Candidate{
+                Finding{
+                    FindingType::BasicAuth,
+                    Severity::High,
+                    token_start,
+                    token_len,
+                    "Authorization Basic Credential",
+                    std::string(token)
+                },
+                89
+            });
+            i = cursor;
+        }
     }
 }
 
@@ -776,18 +821,222 @@ void ScanEmails(std::string_view text, std::vector<Candidate>& out) {
     }
 }
 
+bool HasCleanPhoneLeftBoundary(std::string_view text, std::size_t pos) noexcept {
+    if (pos == 0) {
+        return true;
+    }
+    const char prev = text[pos - 1];
+    return !IsAsciiAlnum(prev) && prev != '.' && prev != '+' &&
+           prev != '-' && prev != '*' && prev != '/';
+}
+
+bool HasCleanPhoneRightBoundary(std::string_view text, std::size_t end_pos) noexcept {
+    if (end_pos >= text.size()) {
+        return true;
+    }
+    const char next = text[end_pos];
+    if (IsAsciiAlnum(next)) {
+        return false;
+    }
+    if ((next == '.' || next == '-' || next == '+') &&
+        end_pos + 1 < text.size() && IsAsciiDigit(text[end_pos + 1])) {
+        return false;
+    }
+    return true;
+}
+
+std::size_t MatchPhoneContextLabelEnd(std::string_view text, std::size_t pos) noexcept {
+    if (pos > 0) {
+        const unsigned char prev = static_cast<unsigned char>(text[pos - 1]);
+        if (IsAsciiAlnum(static_cast<char>(prev)) || prev >= 0x80) {
+            return 0;
+        }
+    }
+
+    const std::string_view tail = text.substr(pos);
+    static constexpr std::array<std::string_view, 6> kAsciiLabels = {
+        "whatsapp:", "phone:", "movil:", "telf:", "tel:", "tlf:"
+    };
+    for (std::string_view label : kAsciiLabels) {
+        if (StartsWithIgnoreCase(tail, label)) {
+            return pos + label.size();
+        }
+    }
+
+    // Handle UTF-8 accented Spanish "móvil:" / "MÓVIL:" (U+00F3 = C3 B3, U+00D3 = C3 93).
+    if (tail.size() >= 7 && ToLowerAscii(tail[0]) == 'm' &&
+        static_cast<unsigned char>(tail[1]) == 0xC3 &&
+        (static_cast<unsigned char>(tail[2]) == 0xB3 ||
+         static_cast<unsigned char>(tail[2]) == 0x93) &&
+        EqualsIgnoreCase(tail.substr(3, 4), "vil:")) {
+        return pos + 7;
+    }
+    return 0;
+}
+
+void ScanPhoneNumbers(std::string_view text, std::vector<Candidate>& out) {
+    // Branch A: Explicit E.164 international phone numbers starting with '+'.
+    for (std::size_t i = 0; i + 8 < text.size(); ++i) {
+        if (text[i] != '+' || !HasCleanPhoneLeftBoundary(text, i)) {
+            continue;
+        }
+        const char first_digit = text[i + 1];
+        if (first_digit < '1' || first_digit > '9') {
+            continue;
+        }
+
+        std::size_t cursor = i + 1;
+        std::size_t digit_count = 0;
+        int open_parens = 0;
+        bool prev_was_sep = false;
+        bool too_many_digits = false;
+        std::size_t last_valid_end = i + 1;
+
+        while (cursor < text.size()) {
+            const char ch = text[cursor];
+            if (ch == '\r' || ch == '\n') {
+                break;
+            }
+            if (IsAsciiDigit(ch)) {
+                ++digit_count;
+                if (digit_count > 15) {
+                    too_many_digits = true;
+                    break;
+                }
+                prev_was_sep = false;
+                ++cursor;
+                last_valid_end = cursor;
+            } else if (ch == '(') {
+                if (open_parens > 0 || digit_count == 0 || digit_count > 4 ||
+                    cursor + 1 >= text.size() || !IsAsciiDigit(text[cursor + 1])) {
+                    break;
+                }
+                ++open_parens;
+                prev_was_sep = true;
+                ++cursor;
+            } else if (ch == ')') {
+                if (open_parens == 0 || prev_was_sep) {
+                    break;
+                }
+                --open_parens;
+                prev_was_sep = false;
+                ++cursor;
+                last_valid_end = cursor;
+            } else if (ch == ' ' || ch == '-') {
+                if (prev_was_sep || digit_count == 0) {
+                    break;
+                }
+                prev_was_sep = true;
+                ++cursor;
+            } else {
+                break;
+            }
+        }
+
+        if (!too_many_digits && open_parens == 0 &&
+            digit_count >= 8 && digit_count <= 15 &&
+            HasCleanPhoneRightBoundary(text, last_valid_end)) {
+            const std::size_t len = last_valid_end - i;
+            out.push_back(Candidate{
+                Finding{
+                    FindingType::PhoneNumber,
+                    Severity::Medium,
+                    i,
+                    len,
+                    "International Phone (E.164)",
+                    std::string(text.substr(i, len))
+                },
+                45
+            });
+            i = last_valid_end - 1;
+        }
+    }
+
+    // Branch B: Local 9-digit Spanish numbers only with explicit same-line context.
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const std::size_t label_end = MatchPhoneContextLabelEnd(text, i);
+        if (label_end == 0) {
+            continue;
+        }
+
+        std::size_t cursor = label_end;
+        while (cursor < text.size() && (text[cursor] == ' ' || text[cursor] == '\t')) {
+            ++cursor;
+        }
+        if (cursor >= text.size()) {
+            break;
+        }
+
+        // International numbers starting with '+' are already handled by Branch A.
+        const char first_digit = text[cursor];
+        if (first_digit < '6' || first_digit > '9') {
+            i = label_end - 1;
+            continue;
+        }
+
+        const std::size_t num_start = cursor;
+        std::size_t digit_count = 0;
+        bool prev_was_sep = false;
+        bool too_many_digits = false;
+        std::size_t last_digit_end = cursor;
+
+        while (cursor < text.size()) {
+            const char ch = text[cursor];
+            if (ch == '\r' || ch == '\n') {
+                break;
+            }
+            if (IsAsciiDigit(ch)) {
+                ++digit_count;
+                if (digit_count > 9) {
+                    too_many_digits = true;
+                    break;
+                }
+                prev_was_sep = false;
+                ++cursor;
+                last_digit_end = cursor;
+            } else if ((ch == ' ' || ch == '-') && !prev_was_sep) {
+                prev_was_sep = true;
+                ++cursor;
+            } else {
+                break;
+            }
+        }
+
+        if (!too_many_digits && digit_count == 9 &&
+            HasCleanPhoneRightBoundary(text, last_digit_end)) {
+            const std::size_t len = last_digit_end - num_start;
+            out.push_back(Candidate{
+                Finding{
+                    FindingType::PhoneNumber,
+                    Severity::Medium,
+                    num_start,
+                    len,
+                    "Spanish Phone Number",
+                    std::string(text.substr(num_start, len))
+                },
+                45
+            });
+            i = last_digit_end - 1;
+        } else {
+            i = label_end - 1;
+        }
+    }
+}
+
 std::string_view PlaceholderTag(FindingType type) noexcept {
     switch (type) {
         case FindingType::PemPrivateKey: return "PRIVATE_KEY";
         case FindingType::ApiKey: return "API_KEY";
         case FindingType::JwtToken: return "JWT";
         case FindingType::BearerToken: return "BEARER_TOKEN";
+        case FindingType::BasicAuth: return "BASIC_AUTH";
         case FindingType::UriCredential: return "URI_CREDENTIAL";
         case FindingType::EnvSecret: return "ENV_SECRET";
         case FindingType::CreditCard: return "CARD";
         case FindingType::Iban: return "IBAN";
         case FindingType::SpanishDniNie: return "DNI_NIE";
         case FindingType::Email: return "EMAIL";
+        case FindingType::PhoneNumber: return "PHONE";
     }
     return "SECRET";
 }
@@ -986,12 +1235,14 @@ std::string_view FindingTypeLabel(FindingType type) noexcept {
         case FindingType::ApiKey: return "API Key";
         case FindingType::JwtToken: return "JWT Token";
         case FindingType::BearerToken: return "Bearer Token";
+        case FindingType::BasicAuth: return "Basic Auth Credential";
         case FindingType::UriCredential: return "URI Credential";
         case FindingType::EnvSecret: return "Environment Secret";
         case FindingType::CreditCard: return "Credit Card";
         case FindingType::Iban: return "IBAN";
         case FindingType::SpanishDniNie: return "Spanish DNI/NIE";
         case FindingType::Email: return "Email";
+        case FindingType::PhoneNumber: return "Phone Number";
     }
     return "Unknown";
 }
@@ -1027,13 +1278,21 @@ ScanResult ScanText(std::string_view text, const DetectorConfig& config) {
     if (config.detect_pem_keys) ScanPemKeys(text, candidates);
     if (config.detect_api_keys) ScanApiKeys(text, candidates);
     if (config.detect_jwts) ScanJwts(text, candidates);
-    if (config.detect_bearer_tokens) ScanBearerTokens(text, config.min_bearer_entropy, candidates);
+    if (config.detect_bearer_tokens || config.detect_basic_auth) {
+        ScanAuthorizationHeaders(
+            text,
+            config.detect_bearer_tokens,
+            config.detect_basic_auth,
+            config.min_bearer_entropy,
+            candidates);
+    }
     if (config.detect_uri_credentials) ScanUriCredentials(text, candidates);
     if (config.detect_env_secrets) ScanEnvSecrets(text, config.min_env_entropy, candidates);
     if (config.detect_credit_cards) ScanCreditCards(text, candidates);
     if (config.detect_ibans) ScanIbans(text, candidates);
     if (config.detect_spanish_dni_nie) ScanSpanishDniNie(text, candidates);
     if (config.detect_emails) ScanEmails(text, candidates);
+    if (config.detect_phones) ScanPhoneNumbers(text, candidates);
 
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
         if (a.priority != b.priority) {

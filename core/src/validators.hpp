@@ -32,6 +32,12 @@ namespace clipshield::detail {
 /** Checks whether a candidate string has three valid base64url JWT segments. */
 [[nodiscard]] bool IsValidJwtStructure(std::string_view token) noexcept;
 
+/**
+ * Validates strict Base64 encoding and verifies that the decoded HTTP Basic Auth
+ * payload contains printable "user:password" credentials (including ":pat" style).
+ */
+[[nodiscard]] bool IsValidBasicAuthPayload(std::string_view base64_token);
+
 /** Strips non-digit characters into a compact string. */
 [[nodiscard]] std::string ExtractDigits(std::string_view raw);
 
