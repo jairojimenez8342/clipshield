@@ -1,0 +1,20 @@
+# Build artifacts
+build/
+out/
+cmake-build-*/
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.user
+
+# IDE / OS
+.vs/
+.vscode/
+*.suo
+Thumbs.db
+.DS_Store
+
+# Python / local env
+.venv/
+__pycache__/
