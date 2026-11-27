@@ -10,6 +10,7 @@ param(
     [string]$BuildDir = "build_release_static",
     [string]$DistDir = "dist",
     [string]$WebView2Dir = "",
+    [string]$Generator = "",
     [switch]$KeepBuildDir
 )
 
@@ -29,14 +30,33 @@ try {
         }
     }
 
+    $selectedGenerator = $Generator
+    if ([string]::IsNullOrWhiteSpace($selectedGenerator)) {
+        $hasCl = $null -ne (Get-Command "cl.exe" -ErrorAction SilentlyContinue)
+        $hasNinja = $null -ne (Get-Command "ninja.exe" -ErrorAction SilentlyContinue)
+        if ($hasCl -and $hasNinja) {
+            $selectedGenerator = "Ninja Multi-Config"
+        }
+    }
+
     $cmakeArgs = @(
         "-S", $repoRoot,
         "-B", $resolvedBuildDir,
-        "-G", "Visual Studio 17 2022",
-        "-A", "x64",
         "-DCLIPSHIELD_STATIC_CRT=ON",
         "-DCLIPSHIELD_ENABLE_ASAN=OFF"
     )
+    if ([string]::IsNullOrWhiteSpace($selectedGenerator)) {
+        # Let CMake choose the host's installed Visual Studio generator rather than pinning a single version.
+        $cmakeArgs += @("-A", "x64")
+    } else {
+        $cmakeArgs += @("-G", $selectedGenerator)
+        if ($selectedGenerator -like "Visual Studio*") {
+            $cmakeArgs += @("-A", "x64")
+        } elseif ($selectedGenerator -like "Ninja*") {
+            # Force MSVC cl.exe so MinGW c++.exe in PATH is never selected instead.
+            $cmakeArgs += "-DCMAKE_CXX_COMPILER=cl"
+        }
+    }
     if (-not [string]::IsNullOrWhiteSpace($WebView2Dir)) {
         $cmakeArgs += "-DCLIPSHIELD_WEBVIEW2_DIR=$WebView2Dir"
     }

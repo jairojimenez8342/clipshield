@@ -102,7 +102,7 @@ Non-secret technical text such as Git SHA-256 commits, RFC 4122 UUIDs, ISO times
 
 Or configure manually:
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCLIPSHIELD_STATIC_CRT=ON
+cmake -S . -B build -A x64 -DCLIPSHIELD_STATIC_CRT=ON
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
