@@ -13,6 +13,8 @@ void PrintUsage() {
         << "Options:\n"
         << "  --clear-seconds <N>  Auto-clear protected clipboard after N seconds "
         << "(default: 45, 0 disables timer, max: 86400)\n"
+        << "  --vault-seconds <N>  Auto-wipe RAM restore vault after N seconds "
+        << "(default: 300, 0 disables timer, max: 86400)\n"
         << "  --verbose, -v        Print non-sensitive metadata logs\n"
         << "  --help, -h           Show this help message\n";
 }

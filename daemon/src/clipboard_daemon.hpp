@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win32_raii.hpp"
+#include "clipshield/detector.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -12,9 +13,12 @@ namespace clipshield::daemon {
 
 inline constexpr std::uint32_t kDefaultClearAfterSeconds = 45;
 inline constexpr std::uint32_t kMaxClearAfterSeconds = 86400;
+inline constexpr std::uint32_t kDefaultVaultTimeoutSeconds = 300;
+inline constexpr std::uint32_t kMaxVaultTimeoutSeconds = 86400;
 
 struct DaemonConfig {
     std::uint32_t clear_after_seconds = kDefaultClearAfterSeconds;
+    std::uint32_t vault_timeout_seconds = kDefaultVaultTimeoutSeconds;
     bool verbose = false;
 };
 
@@ -28,16 +32,25 @@ struct DaemonConfig {
 
 /**
  * Pure deterministic policy state controlling clipboard loop avoidance,
- * payload size gates, auto-clear timer eligibility, and lock-screen wipes.
+ * payload size gates, pause mode, auto-clear timer eligibility, and lock wipes.
  */
 class DaemonPolicyState {
 public:
+    void SetPaused(bool paused) noexcept;
+    [[nodiscard]] bool IsPaused() const noexcept;
+
     [[nodiscard]] bool ShouldIgnoreSequence(DWORD seq) const noexcept;
     [[nodiscard]] bool ShouldIgnoreByteSize(std::size_t byte_size) const noexcept;
     [[nodiscard]] bool HasActiveProtection() const noexcept;
 
     void OnCleanClipboard() noexcept;
     void OnProtectedWrite(DWORD protected_seq) noexcept;
+
+    /**
+     * Marks a self-written sanitized clipboard so WM_CLIPBOARDUPDATE ignores
+     * the event without arming raw-secret auto-clear.
+     */
+    void OnSanitizedWrite(DWORD sanitized_seq) noexcept;
 
     /**
      * Absorbs a sequence bump while our hidden HWND owns an actively protected
@@ -53,6 +66,7 @@ public:
 
     [[nodiscard]] bool ShouldClearOnTimer(DWORD current_seq) const noexcept;
     [[nodiscard]] bool ShouldClearOnSessionEvent(WPARAM session_event, DWORD current_seq) const noexcept;
+    [[nodiscard]] static bool IsSessionLockEvent(WPARAM session_event) noexcept;
     void OnClearedByDaemon(DWORD post_clear_seq) noexcept;
     void ResetSecrets() noexcept;
 
@@ -61,6 +75,7 @@ public:
 private:
     std::optional<DWORD> protected_seq_;
     std::optional<DWORD> ignored_seq_;
+    bool paused_ = false;
 };
 
 /**
@@ -77,7 +92,8 @@ private:
 [[nodiscard]] bool Utf8ToUtf16(std::string_view utf8, std::wstring& out_utf16);
 
 /**
- * Native Windows 11 message-only clipboard protector daemon.
+ * Native Windows 11 top-level hidden clipboard protector daemon with system tray,
+ * global hotkeys (Ctrl+Alt+V / Ctrl+Alt+R), and in-RAM RestoreMap vault.
  * Zero networking dependencies; never logs clipboard payload or secret text.
  */
 class ClipboardDaemon {
@@ -96,27 +112,52 @@ private:
 
     void HandleClipboardUpdate();
     void HandleAutoClearTimer();
+    void HandleVaultExpireTimer();
+    void HandlePasteDispatchTimer();
     void HandleSessionChange(WPARAM session_event);
+    void HandleHotKey(int hotkey_id);
+    void HandleTrayCallback(LPARAM lparam);
     void HandleDestroy() noexcept;
 
-    [[nodiscard]] bool WriteProtectedClipboardWithFlags(
+    void HandleSanitizeAndPaste();
+    void HandleRestoreFromClipboard();
+    void TogglePauseProtection();
+    void ClearRestoreVault(bool notify_user);
+    void ClearClipboardAndVaultNow();
+    void ShowTrayContextMenu();
+
+    void StartPasteSequence();
+    void InjectCleanPasteInput(bool force_release_modifiers);
+
+    [[nodiscard]] bool WriteSuppressedClipboard(
         std::wstring_view wtext,
-        DWORD expected_seq,
+        std::optional<DWORD> expected_seq,
         DWORD& out_new_seq);
     [[nodiscard]] bool ClearClipboardIfSequenceMatches(DWORD expected_seq);
+    void ClearClipboardUnconditional();
     void ArmAutoClearTimer();
+    void ArmVaultExpireTimer();
     void LogMetadata(std::string_view message) const;
 
     DaemonConfig config_;
     DaemonPolicyState policy_;
     UINT fmt_history_ = 0;
     UINT fmt_cloud_ = 0;
+    UINT msg_taskbar_created_ = 0;
+    int paste_wait_ticks_ = 0;
+    bool pending_paste_ = false;
 
     // Ordered for strict reverse destruction before HWND is destroyed.
     WindowHandleGuard window_;
     ClipboardListenerGuard clipboard_listener_;
     WtsSessionGuard wts_session_;
+    HotKeyGuard paste_hotkey_;
+    HotKeyGuard restore_hotkey_;
+    TrayIconGuard tray_icon_;
     TimerGuard clear_timer_;
+    TimerGuard vault_timer_;
+    TimerGuard paste_dispatch_timer_;
+    clipshield::RestoreMap restore_vault_;
 };
 
 } // namespace clipshield::daemon

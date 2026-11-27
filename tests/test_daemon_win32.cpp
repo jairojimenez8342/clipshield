@@ -182,8 +182,87 @@ void TestAntiLoopPostCloseSynthesisAndOwnership() {
     // 6. Negative: OnCleanClipboard clears both protected_seq_ and ignored_seq_.
     policy.OnExternalProtectedObserved(109000);
     policy.OnCleanClipboard();
-    Expect(!policy.HasActiveProtection(), "OnCleanClipboard clears active protection");
+    Expect(policy.HasActiveProtection() == false, "OnCleanClipboard clears active protection");
     Expect(!policy.ShouldIgnoreSequence(109000), "OnCleanClipboard clears ignored sequence");
+}
+
+void TestPauseResumeAndSanitizedVsRestoredPolicy() {
+    using namespace clipshield::daemon;
+
+    DaemonPolicyState policy;
+    Expect(!policy.IsPaused(), "DaemonPolicyState starts unpaused");
+
+    // Positive: pause/resume toggling & sanitized write ignores loop without arming auto-clear.
+    policy.SetPaused(true);
+    Expect(policy.IsPaused(), "SetPaused(true) pauses policy");
+    policy.OnSanitizedWrite(200);
+    Expect(policy.ShouldIgnoreSequence(200), "Sanitized write sequence ignored to prevent loop");
+    Expect(!policy.HasActiveProtection(), "Sanitized text must NOT activate raw-secret protection");
+
+    // Negative trap: auto-clear timer and session lock must NOT wipe sanitized clipboard text.
+    Expect(!policy.ShouldClearOnTimer(200), "Timer must NOT clear sanitized clipboard");
+    Expect(
+        !policy.ShouldClearOnSessionEvent(WTS_SESSION_LOCK, 200),
+        "Session lock must NOT treat sanitized text as raw secret");
+
+    // Negative/trap while paused: session lock event MUST still wipe active secrets & RAM vault.
+    policy.OnProtectedWrite(210);
+    Expect(policy.IsPaused(), "Protection state stays paused across writes");
+    Expect(
+        DaemonPolicyState::IsSessionLockEvent(WTS_SESSION_LOCK),
+        "WTS_SESSION_LOCK recognized as unconditional vault wipe event");
+    Expect(
+        !DaemonPolicyState::IsSessionLockEvent(WTS_SESSION_UNLOCK),
+        "WTS_SESSION_UNLOCK does NOT trigger vault wipe");
+
+    clipshield::RestoreMap vault;
+    auto san = clipshield::SanitizeText(std::string("Key sk") + "_live_1234567890abcdefghijklmnop");
+    vault = std::move(san.restore_map);
+    san.ClearSecrets();
+    Expect(!vault.Empty(), "Vault populated before paused session lock");
+
+    // Simulate unconditional lock wipe while paused: ResetSecrets + vault.Clear preserve paused state.
+    policy.ResetSecrets();
+    vault.Clear();
+    Expect(policy.IsPaused(), "Paused preference preserved across lock wipe");
+    Expect(!policy.HasActiveProtection(), "Active secret state wiped during paused session lock");
+    Expect(vault.Empty(), "RAM restore vault cleared during paused session lock");
+
+    policy.SetPaused(false);
+    Expect(!policy.IsPaused(), "SetPaused(false) resumes policy");
+}
+
+void TestRestoreVaultLifecycleAndGuards() {
+    using namespace clipshield::daemon;
+
+    // 1. Positive: full SanitizeText -> RestoreMap -> RestoreText cycle & Clear().
+    const std::string original = std::string("Use sk") + "_live_1234567890abcdefghijklmnop for dev@acme.com";
+    auto san = clipshield::SanitizeText(original);
+    clipshield::RestoreMap vault = std::move(san.restore_map);
+    san.ClearSecrets();
+
+    const std::string ai_reply = "Here is your snippet with [API_KEY_1] and [EMAIL_1].";
+    const std::string restored = clipshield::RestoreText(ai_reply, vault);
+    Expect(
+        restored == std::string("Here is your snippet with sk") + "_live_1234567890abcdefghijklmnop and dev@acme.com.",
+        "RestoreText restores placeholders cleanly from RAM vault");
+
+    // 2. Negative: non-matching placeholder or empty vault leaves text untouched.
+    const std::string no_match = "Text with [OTHER_1] placeholder";
+    Expect(clipshield::RestoreText(no_match, vault) == no_match, "Unmatched text returns unchanged");
+    vault.Clear();
+    Expect(vault.Empty(), "Vault is empty after Clear");
+    Expect(clipshield::RestoreText(ai_reply, vault) == ai_reply, "Empty vault leaves text unchanged");
+
+    // 3. RAII MenuGuard & HotKeyGuard negative safety checks.
+    {
+        MenuGuard menu(::CreatePopupMenu());
+        Expect(static_cast<bool>(menu), "MenuGuard wraps CreatePopupMenu");
+    }
+    HotKeyGuard hk;
+    Expect(!hk.IsAttached(), "Unattached HotKeyGuard reports false");
+    Expect(!hk.Attach(nullptr, 1, MOD_CONTROL | MOD_ALT, 'V'), "HotKeyGuard rejects null HWND cleanly");
+    Expect(!hk.IsAttached(), "Rejected HotKeyGuard stays unattached");
 }
 
 void TestParseDaemonArgsValidation() {
@@ -212,7 +291,38 @@ void TestParseDaemonArgsValidation() {
         Expect(cfg.clear_after_seconds == 5 && cfg.verbose, "Parsed 5s and verbose=true");
     }
 
+    {
+        char arg0[] = "clipshield_daemon";
+        char arg1[] = "--vault-seconds";
+        char arg2[] = "0";
+        std::array<char*, 3> argv = {arg0, arg1, arg2};
+        Expect(ParseDaemonArgs(3, argv.data(), cfg, help, err), "vault-seconds 0 is valid");
+        Expect(cfg.vault_timeout_seconds == 0, "vault-seconds 0 disables vault timer");
+    }
+    {
+        char arg0[] = "clipshield_daemon";
+        char arg1[] = "--vault-seconds";
+        char arg2[] = "600";
+        std::array<char*, 3> argv = {arg0, arg1, arg2};
+        Expect(ParseDaemonArgs(3, argv.data(), cfg, help, err), "vault-seconds 600 is valid");
+        Expect(cfg.vault_timeout_seconds == 600, "Parsed 600s vault timeout");
+    }
+
     // Negative / trap cases: non-numeric, negative, > 86400, missing value, unknown flag.
+    {
+        char arg0[] = "clipshield_daemon";
+        char arg1[] = "--vault-seconds";
+        char arg2[] = "abc";
+        std::array<char*, 3> argv = {arg0, arg1, arg2};
+        Expect(!ParseDaemonArgs(3, argv.data(), cfg, help, err), "Non-numeric vault-seconds rejected");
+    }
+    {
+        char arg0[] = "clipshield_daemon";
+        char arg1[] = "--vault-seconds";
+        char arg2[] = "86401";
+        std::array<char*, 3> argv = {arg0, arg1, arg2};
+        Expect(!ParseDaemonArgs(3, argv.data(), cfg, help, err), "Overflow >86400 vault-seconds rejected");
+    }
     {
         char arg0[] = "clipshield_daemon";
         char arg1[] = "--clear-seconds";
@@ -250,6 +360,8 @@ int main() {
     TestUtf16Utf8Conversions();
     TestDaemonPolicyStateMachine();
     TestAntiLoopPostCloseSynthesisAndOwnership();
+    TestPauseResumeAndSanitizedVsRestoredPolicy();
+    TestRestoreVaultLifecycleAndGuards();
     TestParseDaemonArgsValidation();
 
     if (g_failures == 0) {

@@ -76,6 +76,7 @@ if(WIN32)
         clipshield_core
         user32
         wtsapi32
+        shell32
     )
     clipshield_configure_target(clipshield_daemon_lib FALSE)
 

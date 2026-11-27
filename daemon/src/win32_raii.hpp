@@ -8,9 +8,11 @@
 #endif
 
 #include <windows.h>
+#include <shellapi.h>
 #include <wtsapi32.h>
 
 #include <cstddef>
+#include <cwchar>
 #include <string>
 
 namespace clipshield::daemon {
@@ -351,6 +353,200 @@ private:
     HWND hwnd_ = nullptr;
     UINT_PTR timer_id_ = 0;
     bool active_ = false;
+    DWORD last_error_ = NO_ERROR;
+};
+
+class MenuGuard {
+public:
+    explicit MenuGuard(HMENU menu = nullptr) noexcept
+        : menu_(menu) {}
+
+    ~MenuGuard() noexcept {
+        if (menu_ != nullptr) {
+            (void)::DestroyMenu(menu_);
+        }
+    }
+
+    MenuGuard(const MenuGuard&) = delete;
+    MenuGuard& operator=(const MenuGuard&) = delete;
+
+    [[nodiscard]] HMENU Get() const noexcept {
+        return menu_;
+    }
+
+    explicit operator bool() const noexcept {
+        return menu_ != nullptr;
+    }
+
+private:
+    HMENU menu_ = nullptr;
+};
+
+class HotKeyGuard {
+public:
+    HotKeyGuard() = default;
+    ~HotKeyGuard() noexcept {
+        Reset();
+    }
+
+    HotKeyGuard(const HotKeyGuard&) = delete;
+    HotKeyGuard& operator=(const HotKeyGuard&) = delete;
+
+    [[nodiscard]] bool Attach(HWND hwnd, int id, UINT modifiers, UINT vk) noexcept {
+        Reset();
+        if (hwnd == nullptr) {
+            last_error_ = ERROR_INVALID_WINDOW_HANDLE;
+            return false;
+        }
+        ::SetLastError(NO_ERROR);
+        if (::RegisterHotKey(hwnd, id, modifiers, vk) == FALSE) {
+            last_error_ = ::GetLastError();
+            return false;
+        }
+        hwnd_ = hwnd;
+        id_ = id;
+        attached_ = true;
+        last_error_ = NO_ERROR;
+        return true;
+    }
+
+    void Reset() noexcept {
+        if (attached_ && hwnd_ != nullptr && ::IsWindow(hwnd_) != FALSE) {
+            (void)::UnregisterHotKey(hwnd_, id_);
+        }
+        attached_ = false;
+        hwnd_ = nullptr;
+        id_ = 0;
+    }
+
+    [[nodiscard]] bool IsAttached() const noexcept {
+        return attached_;
+    }
+
+    [[nodiscard]] DWORD LastError() const noexcept {
+        return last_error_;
+    }
+
+private:
+    HWND hwnd_ = nullptr;
+    int id_ = 0;
+    bool attached_ = false;
+    DWORD last_error_ = NO_ERROR;
+};
+
+class TrayIconGuard {
+public:
+    TrayIconGuard() = default;
+    ~TrayIconGuard() noexcept {
+        Remove();
+    }
+
+    TrayIconGuard(const TrayIconGuard&) = delete;
+    TrayIconGuard& operator=(const TrayIconGuard&) = delete;
+
+    [[nodiscard]] bool Add(
+        HWND hwnd,
+        UINT uid,
+        UINT callback_msg,
+        HICON shared_icon,
+        const wchar_t* tooltip) noexcept {
+        Remove();
+        if (hwnd == nullptr) {
+            last_error_ = ERROR_INVALID_WINDOW_HANDLE;
+            return false;
+        }
+        hwnd_ = hwnd;
+        uid_ = uid;
+        callback_msg_ = callback_msg;
+        icon_ = shared_icon; // System shared icon; never call DestroyIcon on it.
+        tooltip_ = (tooltip != nullptr) ? tooltip : L"ClipShield";
+        return AddInternal();
+    }
+
+    [[nodiscard]] bool Recreate() noexcept {
+        if (hwnd_ == nullptr) {
+            return false;
+        }
+        added_ = false;
+        return AddInternal();
+    }
+
+    void SetTooltip(const wchar_t* tooltip) noexcept {
+        tooltip_ = (tooltip != nullptr) ? tooltip : L"ClipShield";
+        if (!added_ || hwnd_ == nullptr) {
+            return;
+        }
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = hwnd_;
+        nid.uID = uid_;
+        nid.uFlags = NIF_TIP;
+        (void)::wcsncpy_s(nid.szTip, tooltip_.c_str(), _TRUNCATE);
+        (void)::Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+
+    void ShowBalloonInfo(const wchar_t* title, const wchar_t* body) noexcept {
+        if (!added_ || hwnd_ == nullptr || title == nullptr || body == nullptr) {
+            return;
+        }
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = hwnd_;
+        nid.uID = uid_;
+        nid.uFlags = NIF_INFO;
+        nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+        (void)::wcsncpy_s(nid.szInfoTitle, title, _TRUNCATE);
+        (void)::wcsncpy_s(nid.szInfo, body, _TRUNCATE);
+        (void)::Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+
+    void Remove() noexcept {
+        if (added_ && hwnd_ != nullptr) {
+            NOTIFYICONDATAW nid{};
+            nid.cbSize = sizeof(nid);
+            nid.hWnd = hwnd_;
+            nid.uID = uid_;
+            (void)::Shell_NotifyIconW(NIM_DELETE, &nid);
+        }
+        added_ = false;
+    }
+
+    [[nodiscard]] bool IsAdded() const noexcept {
+        return added_;
+    }
+
+    [[nodiscard]] DWORD LastError() const noexcept {
+        return last_error_;
+    }
+
+private:
+    bool AddInternal() noexcept {
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = hwnd_;
+        nid.uID = uid_;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = callback_msg_;
+        nid.hIcon = icon_;
+        (void)::wcsncpy_s(nid.szTip, tooltip_.c_str(), _TRUNCATE);
+
+        ::SetLastError(NO_ERROR);
+        if (::Shell_NotifyIconW(NIM_ADD, &nid) == FALSE) {
+            last_error_ = ::GetLastError();
+            added_ = false;
+            return false;
+        }
+        added_ = true;
+        last_error_ = NO_ERROR;
+        return true;
+    }
+
+    HWND hwnd_ = nullptr;
+    UINT uid_ = 0;
+    UINT callback_msg_ = 0;
+    HICON icon_ = nullptr;
+    std::wstring tooltip_;
+    bool added_ = false;
     DWORD last_error_ = NO_ERROR;
 };
 
