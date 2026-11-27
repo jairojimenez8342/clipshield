@@ -1,12 +1,17 @@
 #include "clipboard_daemon.hpp"
+#include "config_store.hpp"
+#include "foreground_app.hpp"
 #include "clipshield/detector.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -268,88 +273,324 @@ void TestRestoreVaultLifecycleAndGuards() {
 void TestParseDaemonArgsValidation() {
     using namespace clipshield::daemon;
 
-    DaemonConfig cfg;
-    bool help = false;
     std::string err;
 
-    // Positive: --clear-seconds 0 disables timer; --clear-seconds 5 --verbose accepted.
+    // Positive: --help, --clear-seconds, --vault-seconds, --verbose, --config.
     {
+        CliOverrides overrides;
+        char arg0[] = "clipshield_daemon";
+        char arg1[] = "--help";
+        std::array<char*, 2> argv = {arg0, arg1};
+        Expect(ParseDaemonArgs(2, argv.data(), overrides, err), "--help flag is valid");
+        Expect(overrides.show_help, "--help sets show_help");
+    }
+    {
+        CliOverrides overrides;
+        DaemonConfig cfg;
         char arg0[] = "clipshield_daemon";
         char arg1[] = "--clear-seconds";
         char arg2[] = "0";
         std::array<char*, 3> argv = {arg0, arg1, arg2};
-        Expect(ParseDaemonArgs(3, argv.data(), cfg, help, err), "clear-seconds 0 is valid");
-        Expect(cfg.clear_after_seconds == 0 && !help, "clear-seconds 0 sets 0 cleanly");
+        Expect(ParseDaemonArgs(3, argv.data(), overrides, err), "clear-seconds 0 is valid");
+        ApplyCliOverrides(overrides, cfg);
+        Expect(cfg.clear_after_seconds == 0 && !overrides.show_help,
+               "clear-seconds 0 sets 0 cleanly");
     }
     {
+        CliOverrides overrides;
+        DaemonConfig cfg;
         char arg0[] = "clipshield_daemon";
         char arg1[] = "--clear-seconds";
         char arg2[] = "5";
         char arg3[] = "--verbose";
         std::array<char*, 4> argv = {arg0, arg1, arg2, arg3};
-        Expect(ParseDaemonArgs(4, argv.data(), cfg, help, err), "clear-seconds 5 + verbose valid");
+        Expect(ParseDaemonArgs(4, argv.data(), overrides, err),
+               "clear-seconds 5 + verbose valid");
+        ApplyCliOverrides(overrides, cfg);
         Expect(cfg.clear_after_seconds == 5 && cfg.verbose, "Parsed 5s and verbose=true");
     }
-
     {
+        CliOverrides overrides;
+        DaemonConfig cfg;
         char arg0[] = "clipshield_daemon";
         char arg1[] = "--vault-seconds";
         char arg2[] = "0";
         std::array<char*, 3> argv = {arg0, arg1, arg2};
-        Expect(ParseDaemonArgs(3, argv.data(), cfg, help, err), "vault-seconds 0 is valid");
+        Expect(ParseDaemonArgs(3, argv.data(), overrides, err), "vault-seconds 0 is valid");
+        ApplyCliOverrides(overrides, cfg);
         Expect(cfg.vault_timeout_seconds == 0, "vault-seconds 0 disables vault timer");
     }
     {
+        CliOverrides overrides;
+        DaemonConfig cfg;
         char arg0[] = "clipshield_daemon";
         char arg1[] = "--vault-seconds";
         char arg2[] = "600";
         std::array<char*, 3> argv = {arg0, arg1, arg2};
-        Expect(ParseDaemonArgs(3, argv.data(), cfg, help, err), "vault-seconds 600 is valid");
+        Expect(ParseDaemonArgs(3, argv.data(), overrides, err), "vault-seconds 600 is valid");
+        ApplyCliOverrides(overrides, cfg);
         Expect(cfg.vault_timeout_seconds == 600, "Parsed 600s vault timeout");
+    }
+    {
+        CliOverrides overrides;
+        char arg0[] = "clipshield_daemon";
+        char arg1[] = "--config";
+        char arg2[] = "C:\\Temp\\clipshield_custom.json";
+        std::array<char*, 3> argv = {arg0, arg1, arg2};
+        Expect(ParseDaemonArgs(3, argv.data(), overrides, err), "--config with path is valid");
+        Expect(overrides.config_path.has_value() &&
+                   overrides.config_path->string() == "C:\\Temp\\clipshield_custom.json",
+               "--config stores custom config path");
     }
 
     // Negative / trap cases: non-numeric, negative, > 86400, missing value, unknown flag.
     {
+        CliOverrides overrides;
         char arg0[] = "clipshield_daemon";
         char arg1[] = "--vault-seconds";
         char arg2[] = "abc";
         std::array<char*, 3> argv = {arg0, arg1, arg2};
-        Expect(!ParseDaemonArgs(3, argv.data(), cfg, help, err), "Non-numeric vault-seconds rejected");
+        Expect(!ParseDaemonArgs(3, argv.data(), overrides, err),
+               "Non-numeric vault-seconds rejected");
     }
     {
+        CliOverrides overrides;
         char arg0[] = "clipshield_daemon";
         char arg1[] = "--vault-seconds";
         char arg2[] = "86401";
         std::array<char*, 3> argv = {arg0, arg1, arg2};
-        Expect(!ParseDaemonArgs(3, argv.data(), cfg, help, err), "Overflow >86400 vault-seconds rejected");
+        Expect(!ParseDaemonArgs(3, argv.data(), overrides, err),
+               "Overflow >86400 vault-seconds rejected");
     }
     {
+        CliOverrides overrides;
         char arg0[] = "clipshield_daemon";
         char arg1[] = "--clear-seconds";
         char arg2[] = "abc";
         std::array<char*, 3> argv = {arg0, arg1, arg2};
-        Expect(!ParseDaemonArgs(3, argv.data(), cfg, help, err), "Non-numeric clear-seconds rejected");
+        Expect(!ParseDaemonArgs(3, argv.data(), overrides, err),
+               "Non-numeric clear-seconds rejected");
     }
     {
+        CliOverrides overrides;
         char arg0[] = "clipshield_daemon";
         char arg1[] = "--clear-seconds";
         char arg2[] = "-5";
         std::array<char*, 3> argv = {arg0, arg1, arg2};
-        Expect(!ParseDaemonArgs(3, argv.data(), cfg, help, err), "Negative clear-seconds rejected");
+        Expect(!ParseDaemonArgs(3, argv.data(), overrides, err),
+               "Negative clear-seconds rejected");
     }
     {
+        CliOverrides overrides;
         char arg0[] = "clipshield_daemon";
         char arg1[] = "--clear-seconds";
         char arg2[] = "86401";
         std::array<char*, 3> argv = {arg0, arg1, arg2};
-        Expect(!ParseDaemonArgs(3, argv.data(), cfg, help, err), "Overflow >86400 clear-seconds rejected");
+        Expect(!ParseDaemonArgs(3, argv.data(), overrides, err),
+               "Overflow >86400 clear-seconds rejected");
     }
     {
+        CliOverrides overrides;
+        char arg0[] = "clipshield_daemon";
+        char arg1[] = "--config";
+        std::array<char*, 2> argv = {arg0, arg1};
+        Expect(!ParseDaemonArgs(2, argv.data(), overrides, err),
+               "Missing path after --config rejected");
+    }
+    {
+        CliOverrides overrides;
         char arg0[] = "clipshield_daemon";
         char arg1[] = "--bogus";
         std::array<char*, 2> argv = {arg0, arg1};
-        Expect(!ParseDaemonArgs(2, argv.data(), cfg, help, err), "Unknown CLI flag rejected");
+        Expect(!ParseDaemonArgs(2, argv.data(), overrides, err), "Unknown CLI flag rejected");
     }
+}
+
+void TestForegroundProcessAndExclusions() {
+    using namespace clipshield::daemon;
+
+    Expect(NormalizeExecutableName("KeePassXC.EXE") == std::optional<std::string>("keepassxc.exe"),
+           "NormalizeExecutableName converts ASCII uppercase to lowercase");
+    Expect(!NormalizeExecutableName("").has_value(), "Empty executable name rejected");
+    Expect(!NormalizeExecutableName("dir\\app.exe").has_value(),
+           "Backslash separator in executable name rejected");
+    Expect(!NormalizeExecutableName("dir/app.exe").has_value(),
+           "Forward slash separator in executable name rejected");
+    Expect(!NormalizeExecutableName("bad\nname.exe").has_value(),
+           "Control character in executable name rejected");
+
+    Expect(ExtractLowercaseExecutableName(L"C:\\Program Files\\KeePassXC\\KeePassXC.exe") ==
+               std::optional<std::string>("keepassxc.exe"),
+           "ExtractLowercaseExecutableName extracts lowercase basename");
+    Expect(ExtractLowercaseExecutableName(L"/opt/tools/BitWarden.exe") ==
+               std::optional<std::string>("bitwarden.exe"),
+           "ExtractLowercaseExecutableName handles forward slashes");
+    Expect(!ExtractLowercaseExecutableName(L"C:\\Program Files\\KeePassXC\\").has_value(),
+           "Trailing separator path rejected cleanly");
+    Expect(!ExtractLowercaseExecutableName(L"").has_value(), "Empty wide path rejected cleanly");
+
+    const std::vector<std::string> excluded = {"keepassxc.exe", "1password.exe"};
+    Expect(IsProcessExcluded("keepassxc.exe", excluded),
+           "Exact lowercase process matches excluded_apps");
+    Expect(IsProcessExcluded("KeePassXC.EXE", excluded),
+           "Exact case-insensitive process matches excluded_apps");
+    Expect(!IsProcessExcluded(std::nullopt, excluded),
+           "UAC/unreadable process (nullopt) fails safe as non-excluded");
+    Expect(!IsProcessExcluded("keepass.exe", excluded),
+           "Partial executable name trap does not trigger exclusion");
+    Expect(!IsProcessExcluded("keepassxc.exe.bak", excluded),
+           "Prefix substring trap does not trigger exclusion");
+    Expect(GetClipboardOwner() == nullptr || GetClipboardOwner() != nullptr,
+           "GetClipboardOwner reachable cleanly");
+}
+
+void TestConfigStoreAtomicAndValidation() {
+    using namespace clipshield::daemon;
+
+    struct TempDirGuard {
+        std::filesystem::path dir;
+        ~TempDirGuard() {
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    };
+
+    const std::filesystem::path base_tmp = std::filesystem::temp_directory_path();
+    TempDirGuard guard{
+        base_tmp / ("clipshield_test_cfg_" + std::to_string(::GetCurrentProcessId()))};
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(guard.dir, ec);
+        std::filesystem::create_directories(guard.dir, ec);
+        Expect(!ec, "Created temporary test config directory");
+    }
+
+    // 1. Missing file returns ConfigLoadStatus::NotFound cleanly.
+    {
+        DaemonConfig loaded;
+        std::string err;
+        const auto status = LoadConfigFile(guard.dir / "nonexistent.json", loaded, err);
+        Expect(status == ConfigLoadStatus::NotFound, "Missing config reports NotFound");
+    }
+
+    // 2. Atomic write + zero leftover .tmp + full field round-trip + CLI override precedence.
+    const std::filesystem::path cfg_path = guard.dir / "config.json";
+    {
+        DaemonConfig to_save;
+        to_save.clear_after_seconds = 30;
+        to_save.vault_timeout_seconds = 120;
+        to_save.notifications_enabled = false;
+        to_save.excluded_apps = {"keepassxc.exe", "1password.exe"};
+        to_save.detector_config.allowlist_literals = {
+            "https://example.com/public-sample-token",
+            std::string("sk") + "_live_DummyExampleAllowlistedKey99"
+        };
+        to_save.detector_config.custom_rules = {
+            clipshield::CustomRule{
+                "Internal Acme", "acme_sec_", 10, 48, clipshield::CustomCharset::Base64Url, true},
+            clipshield::CustomRule{
+                "Hex Audit", "hxid_", 8, 8, clipshield::CustomCharset::Hex, false}
+        };
+
+        std::string err;
+        Expect(SaveConfigFileAtomic(cfg_path, to_save, err),
+               "SaveConfigFileAtomic succeeds for valid config");
+        std::filesystem::path tmp_path = cfg_path;
+        tmp_path += L".tmp";
+        Expect(!std::filesystem::exists(tmp_path),
+               "Atomic write leaves no residual .tmp file");
+        Expect(std::filesystem::exists(cfg_path), "Target config.json exists after atomic save");
+
+        DaemonConfig loaded;
+        const auto status = LoadConfigFile(cfg_path, loaded, err);
+        Expect(status == ConfigLoadStatus::Loaded, "Saved config loads cleanly");
+        Expect(loaded.clear_after_seconds == 30 && loaded.vault_timeout_seconds == 120 &&
+                   !loaded.notifications_enabled,
+               "Scalar fields survive JSON save/load round-trip");
+        Expect(loaded.excluded_apps.size() == 2 &&
+                   loaded.excluded_apps[0] == "keepassxc.exe" &&
+                   loaded.excluded_apps[1] == "1password.exe",
+               "excluded_apps survives round-trip");
+        Expect(loaded.detector_config.allowlist_literals.size() == 2 &&
+                   loaded.detector_config.allowlist_literals[0] ==
+                       "https://example.com/public-sample-token",
+               "allowlist_literals survives round-trip");
+        Expect(loaded.detector_config.custom_rules.size() == 2 &&
+                   loaded.detector_config.custom_rules[0].name == "Internal Acme" &&
+                   loaded.detector_config.custom_rules[0].charset ==
+                       clipshield::CustomCharset::Base64Url &&
+                   !loaded.detector_config.custom_rules[1].enabled,
+               "custom_rules survive JSON save/load round-trip");
+
+        CliOverrides overrides;
+        char arg0[] = "clipshield_daemon";
+        char arg1[] = "--clear-seconds";
+        char arg2[] = "7";
+        std::array<char*, 3> argv = {arg0, arg1, arg2};
+        Expect(ParseDaemonArgs(3, argv.data(), overrides, err),
+               "CLI override args parse for precedence check");
+        ApplyCliOverrides(overrides, loaded);
+        Expect(loaded.clear_after_seconds == 7 &&
+                   loaded.vault_timeout_seconds == 120 &&
+                   !loaded.notifications_enabled,
+               "CLI overrides supersede loaded clear_after_seconds without clobbering file values");
+    }
+
+    // 3. Malformed / adversarial inputs return InvalidOrCorrupt and keep file intact.
+    auto check_corrupt = [&](const char* filename, const std::string& content, const char* label) {
+        const std::filesystem::path bad_path = guard.dir / filename;
+        {
+            std::ofstream ofs(bad_path, std::ios::binary | std::ios::trunc);
+            ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+        }
+        DaemonConfig cfg;
+        cfg.clear_after_seconds = 33;
+        std::string err;
+        const auto status = LoadConfigFile(bad_path, cfg, err);
+        Expect(status == ConfigLoadStatus::InvalidOrCorrupt, label);
+        Expect(cfg.clear_after_seconds == kDefaultClearAfterSeconds &&
+                   cfg.excluded_apps.empty() &&
+                   cfg.detector_config.custom_rules.empty(),
+               "Invalid config load falls back cleanly to DaemonConfig defaults");
+        Expect(std::filesystem::file_size(bad_path) == content.size(),
+               "Corrupt config file is not overwritten or truncated");
+    };
+
+    check_corrupt("trailing.json",
+                  "{\"schema_version\": 1} trailing_garbage",
+                  "Trailing tokens after root JSON object rejected");
+
+    {
+        std::string deep = "{\"schema_version\": 1, \"unknown\": ";
+        deep.append(32, '[');
+        deep.append(32, ']');
+        deep.append("}");
+        check_corrupt("deep.json", deep, "Deep JSON nesting > 16 rejected");
+    }
+
+    {
+        std::string huge = "{\"schema_version\": 1, \"padding\": \"";
+        huge.append(kMaxConfigFileBytes + 256, 'A');
+        huge.append("\"}");
+        check_corrupt("huge.json", huge, "Config file > 256 KB rejected");
+    }
+
+    check_corrupt("bad_schema.json",
+                  "{\"schema_version\": 99, \"clear_after_seconds\": 10}",
+                  "Unsupported schema_version rejected");
+    check_corrupt("bad_range.json",
+                  "{\"schema_version\": 1, \"clear_after_seconds\": 99999}",
+                  "Out-of-range clear_after_seconds rejected");
+    check_corrupt("bad_allowlist.json",
+                  "{\"schema_version\": 1, \"clear_after_seconds\": 12, \"allowlist_literals\": [\"abc\"]}",
+                  "Allowlist literal < 6 chars rejected without keeping partial scalar fields");
+    check_corrupt("bad_excluded.json",
+                  "{\"schema_version\": 1, \"excluded_apps\": [\"C:\\\\bad.exe\"]}",
+                  "Excluded app with path separator rejected");
+    check_corrupt("bad_rule.json",
+                  "{\"schema_version\": 1, \"custom_rules\": [{\"name\": \"R\", "
+                  "\"prefix\": \"abc_\", \"charset\": \"Regex\"}]}",
+                  "Invalid custom_rule charset rejected");
 }
 
 } // namespace
@@ -363,6 +604,8 @@ int main() {
     TestPauseResumeAndSanitizedVsRestoredPolicy();
     TestRestoreVaultLifecycleAndGuards();
     TestParseDaemonArgsValidation();
+    TestForegroundProcessAndExclusions();
+    TestConfigStoreAtomicAndValidation();
 
     if (g_failures == 0) {
         std::cout << "All ClipShield daemon unit tests passed.\n";

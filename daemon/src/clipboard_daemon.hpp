@@ -1,5 +1,6 @@
 #pragma once
 
+#include "config_store.hpp"
 #include "win32_raii.hpp"
 #include "clipshield/detector.hpp"
 
@@ -10,25 +11,6 @@
 #include <string_view>
 
 namespace clipshield::daemon {
-
-inline constexpr std::uint32_t kDefaultClearAfterSeconds = 45;
-inline constexpr std::uint32_t kMaxClearAfterSeconds = 86400;
-inline constexpr std::uint32_t kDefaultVaultTimeoutSeconds = 300;
-inline constexpr std::uint32_t kMaxVaultTimeoutSeconds = 86400;
-
-struct DaemonConfig {
-    std::uint32_t clear_after_seconds = kDefaultClearAfterSeconds;
-    std::uint32_t vault_timeout_seconds = kDefaultVaultTimeoutSeconds;
-    bool verbose = false;
-};
-
-/** Parses daemon CLI arguments strictly; rejects invalid or overflowing values. */
-[[nodiscard]] bool ParseDaemonArgs(
-    int argc,
-    char* argv[],
-    DaemonConfig& out_config,
-    bool& out_show_help,
-    std::string& out_error);
 
 /**
  * Pure deterministic policy state controlling clipboard loop avoidance,
@@ -45,23 +27,9 @@ public:
 
     void OnCleanClipboard() noexcept;
     void OnProtectedWrite(DWORD protected_seq) noexcept;
-
-    /**
-     * Marks a self-written sanitized clipboard so WM_CLIPBOARDUPDATE ignores
-     * the event without arming raw-secret auto-clear.
-     */
     void OnSanitizedWrite(DWORD sanitized_seq) noexcept;
 
-    /**
-     * Absorbs a sequence bump while our hidden HWND owns an actively protected
-     * clipboard, updating both protected_seq_ and ignored_seq_ without mutating timers.
-     */
     [[nodiscard]] bool HandleOwnedUpdate(bool is_clipboard_owner, DWORD current_seq) noexcept;
-
-    /**
-     * Adopts an externally suppressed clipboard (both flags == 0) when a secret
-     * is detected, updating protected_seq_ and ignored_seq_ without re-writing.
-     */
     void OnExternalProtectedObserved(DWORD seq) noexcept;
 
     [[nodiscard]] bool ShouldClearOnTimer(DWORD current_seq) const noexcept;
@@ -78,22 +46,16 @@ private:
     bool paused_ = false;
 };
 
-/**
- * Converts a NUL-terminated UTF-16 buffer bounded by max_wchars into UTF-8.
- * Returns false if data is null, max_wchars == 0, NUL is missing within bounds,
- * or size exceeds INT_MAX.
- */
 [[nodiscard]] bool Utf16BufferToUtf8(
     const wchar_t* data,
     std::size_t max_wchars,
     std::string& out_utf8);
 
-/** Converts UTF-8 string into UTF-16 wstring safely within INT_MAX limits. */
 [[nodiscard]] bool Utf8ToUtf16(std::string_view utf8, std::wstring& out_utf16);
 
 /**
  * Native Windows 11 top-level hidden clipboard protector daemon with system tray,
- * global hotkeys (Ctrl+Alt+V / Ctrl+Alt+R), and in-RAM RestoreMap vault.
+ * global hotkeys (Ctrl+Alt+V / Ctrl+Alt+R), per-app exclusions, and RAM RestoreMap vault.
  * Zero networking dependencies; never logs clipboard payload or secret text.
  */
 class ClipboardDaemon {
@@ -137,6 +99,7 @@ private:
     void ClearClipboardUnconditional();
     void ArmAutoClearTimer();
     void ArmVaultExpireTimer();
+    void NotifyInfo(const wchar_t* title, const wchar_t* body) noexcept;
     void LogMetadata(std::string_view message) const;
 
     DaemonConfig config_;

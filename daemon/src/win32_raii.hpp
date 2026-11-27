@@ -8,6 +8,7 @@
 #endif
 
 #include <windows.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <wtsapi32.h>
 
@@ -548,6 +549,81 @@ private:
     std::wstring tooltip_;
     bool added_ = false;
     DWORD last_error_ = NO_ERROR;
+};
+
+/** RAII wrapper for Win32 kernel HANDLEs (process, file, etc.) via CloseHandle. */
+class KernelHandleGuard {
+public:
+    explicit KernelHandleGuard(HANDLE handle = nullptr) noexcept
+        : handle_(handle) {}
+
+    ~KernelHandleGuard() noexcept {
+        Reset();
+    }
+
+    KernelHandleGuard(const KernelHandleGuard&) = delete;
+    KernelHandleGuard& operator=(const KernelHandleGuard&) = delete;
+
+    KernelHandleGuard(KernelHandleGuard&& other) noexcept
+        : handle_(other.Release()) {}
+
+    KernelHandleGuard& operator=(KernelHandleGuard&& other) noexcept {
+        if (this != &other) {
+            Reset(other.Release());
+        }
+        return *this;
+    }
+
+    void Reset(HANDLE new_handle = nullptr) noexcept {
+        if (handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE) {
+            (void)::CloseHandle(handle_);
+        }
+        handle_ = new_handle;
+    }
+
+    [[nodiscard]] HANDLE Get() const noexcept {
+        return handle_;
+    }
+
+    [[nodiscard]] HANDLE Release() noexcept {
+        HANDLE h = handle_;
+        handle_ = nullptr;
+        return h;
+    }
+
+    explicit operator bool() const noexcept {
+        return handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE;
+    }
+
+private:
+    HANDLE handle_ = nullptr;
+};
+
+/** RAII wrapper for COM task memory allocated by Shell APIs (CoTaskMemFree). */
+class CoTaskMemGuard {
+public:
+    explicit CoTaskMemGuard(PWSTR ptr = nullptr) noexcept
+        : ptr_(ptr) {}
+
+    ~CoTaskMemGuard() noexcept {
+        if (ptr_ != nullptr) {
+            ::CoTaskMemFree(ptr_);
+        }
+    }
+
+    CoTaskMemGuard(const CoTaskMemGuard&) = delete;
+    CoTaskMemGuard& operator=(const CoTaskMemGuard&) = delete;
+
+    [[nodiscard]] PWSTR* OutPtr() noexcept {
+        return &ptr_;
+    }
+
+    [[nodiscard]] PWSTR Get() const noexcept {
+        return ptr_;
+    }
+
+private:
+    PWSTR ptr_ = nullptr;
 };
 
 } // namespace clipshield::daemon

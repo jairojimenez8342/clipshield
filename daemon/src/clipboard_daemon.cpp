@@ -1,4 +1,5 @@
 #include "clipboard_daemon.hpp"
+#include "foreground_app.hpp"
 
 #include <array>
 #include <atomic>
@@ -51,24 +52,6 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD ctrl_type) noexcept {
         default:
             return FALSE;
     }
-}
-
-bool ParseStrictUint32(std::string_view raw, std::uint32_t max_val, std::uint32_t& out) noexcept {
-    if (raw.empty()) {
-        return false;
-    }
-    std::uint64_t acc = 0;
-    for (char ch : raw) {
-        if (ch < '0' || ch > '9') {
-            return false;
-        }
-        acc = acc * 10ULL + static_cast<std::uint64_t>(ch - '0');
-        if (acc > max_val) {
-            return false;
-        }
-    }
-    out = static_cast<std::uint32_t>(acc);
-    return true;
 }
 
 class ScopedStringWipeLocal {
@@ -124,7 +107,7 @@ UniqueHGlobal MakeDwordFlagHandle(DWORD value) {
             return UniqueHGlobal{};
         }
         *static_cast<DWORD*>(lock.Data()) = value;
-    } // GlobalUnlock strictly runs before SetClipboardData.
+    } // GlobalUnlock strictly runs before returning handle to SetClipboardData.
 
     return mem;
 }
@@ -169,59 +152,6 @@ INPUT MakeKeyInput(WORD vk, DWORD flags) noexcept {
 }
 
 } // namespace
-
-bool ParseDaemonArgs(
-    int argc,
-    char* argv[],
-    DaemonConfig& out_config,
-    bool& out_show_help,
-    std::string& out_error) {
-    out_config = DaemonConfig{};
-    out_show_help = false;
-    out_error.clear();
-
-    for (int i = 1; i < argc; ++i) {
-        const std::string_view arg(argv[i]);
-        if (arg == "--help" || arg == "-h") {
-            out_show_help = true;
-            return true;
-        }
-        if (arg == "--verbose" || arg == "-v") {
-            out_config.verbose = true;
-            continue;
-        }
-        if (arg == "--clear-seconds") {
-            if (i + 1 >= argc) {
-                out_error = "Missing value for --clear-seconds.";
-                return false;
-            }
-            std::uint32_t seconds = 0;
-            if (!ParseStrictUint32(argv[++i], kMaxClearAfterSeconds, seconds)) {
-                out_error = "Invalid --clear-seconds value (expected integer 0..86400).";
-                return false;
-            }
-            out_config.clear_after_seconds = seconds;
-            continue;
-        }
-        if (arg == "--vault-seconds") {
-            if (i + 1 >= argc) {
-                out_error = "Missing value for --vault-seconds.";
-                return false;
-            }
-            std::uint32_t seconds = 0;
-            if (!ParseStrictUint32(argv[++i], kMaxVaultTimeoutSeconds, seconds)) {
-                out_error = "Invalid --vault-seconds value (expected integer 0..86400).";
-                return false;
-            }
-            out_config.vault_timeout_seconds = seconds;
-            continue;
-        }
-        out_error = "Unknown argument: " + std::string(arg);
-        return false;
-    }
-
-    return true;
-}
 
 void DaemonPolicyState::SetPaused(bool paused) noexcept {
     paused_ = paused;
@@ -368,7 +298,7 @@ bool Utf8ToUtf16(std::string_view utf8, std::wstring& out_utf16) {
 }
 
 ClipboardDaemon::ClipboardDaemon(DaemonConfig config)
-    : config_(config) {}
+    : config_(std::move(config)) {}
 
 ClipboardDaemon::~ClipboardDaemon() noexcept {
     g_daemon_hwnd.store(nullptr, std::memory_order_release);
@@ -570,6 +500,14 @@ void ClipboardDaemon::HandleClipboardUpdate() {
         return;
     }
 
+    const auto source_app = GetClipboardSourceProcessName();
+    if (IsProcessExcluded(source_app, config_.excluded_apps)) {
+        clear_timer_.Stop();
+        policy_.OnCleanClipboard();
+        LogMetadata("Skipped clipboard from excluded process: " + *source_app);
+        return;
+    }
+
     // Any new external clipboard update cancels a pending clear timer from prior secrets.
     clear_timer_.Stop();
 
@@ -639,7 +577,7 @@ void ClipboardDaemon::HandleClipboardUpdate() {
         return;
     }
 
-    const auto scan_res = clipshield::ScanText(utf8_text);
+    const auto scan_res = clipshield::ScanText(utf8_text, config_.detector_config);
     if (scan_res.skipped_too_large || scan_res.findings.empty()) {
         policy_.OnCleanClipboard();
         clear_timer_.Stop();
@@ -681,7 +619,7 @@ void ClipboardDaemon::HandleClipboardUpdate() {
     const std::wstring msg =
         L"Protected " + std::to_wstring(scan_res.findings.size()) +
         L" secret(s) (hidden from Win+V). Use Ctrl+Alt+V to sanitize & paste.";
-    tray_icon_.ShowBalloonInfo(L"ClipShield", msg.c_str());
+    NotifyInfo(L"ClipShield", msg.c_str());
 }
 
 void ClipboardDaemon::HandleAutoClearTimer() {
@@ -831,7 +769,7 @@ void ClipboardDaemon::HandleSanitizeAndPaste() {
         return;
     }
 
-    auto san_res = clipshield::SanitizeText(utf8_text);
+    auto san_res = clipshield::SanitizeText(utf8_text, config_.detector_config);
     if (san_res.skipped_too_large || san_res.findings.empty()) {
         san_res.ClearSecrets();
         LogMetadata("Ctrl+Alt+V: no secrets found; pasting unchanged");
@@ -851,7 +789,7 @@ void ClipboardDaemon::HandleSanitizeAndPaste() {
     DWORD sanitized_seq = 0;
     if (!WriteSuppressedClipboard(wsanitized, observed_seq, sanitized_seq)) {
         san_res.ClearSecrets();
-        tray_icon_.ShowBalloonInfo(L"ClipShield", L"Clipboard changed during sanitize; paste cancelled.");
+        NotifyInfo(L"ClipShield", L"Clipboard changed during sanitize; paste cancelled.");
         return;
     }
 
@@ -869,7 +807,7 @@ void ClipboardDaemon::HandleSanitizeAndPaste() {
     const std::wstring msg =
         L"Sanitized " + std::to_wstring(finding_count) +
         L" secret(s) and pasted safely. Use Ctrl+Alt+R to restore AI replies.";
-    tray_icon_.ShowBalloonInfo(L"ClipShield", msg.c_str());
+    NotifyInfo(L"ClipShield", msg.c_str());
 
     StartPasteSequence();
 }
@@ -877,13 +815,13 @@ void ClipboardDaemon::HandleSanitizeAndPaste() {
 void ClipboardDaemon::HandleRestoreFromClipboard() {
     if (restore_vault_.Empty()) {
         LogMetadata("Restore requested with empty RAM vault");
-        tray_icon_.ShowBalloonInfo(L"ClipShield", L"No active restore vault in RAM.");
+        NotifyInfo(L"ClipShield", L"No active restore vault in RAM.");
         return;
     }
 
     if (::IsClipboardFormatAvailable(CF_UNICODETEXT) == FALSE) {
         LogMetadata("Restore requested on non-Unicode clipboard");
-        tray_icon_.ShowBalloonInfo(L"ClipShield", L"Clipboard has no text to restore.");
+        NotifyInfo(L"ClipShield", L"Clipboard has no text to restore.");
         return;
     }
 
@@ -929,7 +867,7 @@ void ClipboardDaemon::HandleRestoreFromClipboard() {
 
     if (restored == utf8_text) {
         LogMetadata("Restore: no matching placeholders found in clipboard");
-        tray_icon_.ShowBalloonInfo(L"ClipShield", L"No matching placeholders found in clipboard.");
+        NotifyInfo(L"ClipShield", L"No matching placeholders found in clipboard.");
         return;
     }
 
@@ -942,7 +880,7 @@ void ClipboardDaemon::HandleRestoreFromClipboard() {
 
     DWORD protected_seq = 0;
     if (!WriteSuppressedClipboard(wrestored, observed_seq, protected_seq)) {
-        tray_icon_.ShowBalloonInfo(L"ClipShield", L"Clipboard changed during restore; cancelled.");
+        NotifyInfo(L"ClipShield", L"Clipboard changed during restore; cancelled.");
         return;
     }
 
@@ -954,9 +892,9 @@ void ClipboardDaemon::HandleRestoreFromClipboard() {
         const std::wstring msg =
             L"Restored secrets to protected clipboard (auto-clear in " +
             std::to_wstring(config_.clear_after_seconds) + L"s).";
-        tray_icon_.ShowBalloonInfo(L"ClipShield", msg.c_str());
+        NotifyInfo(L"ClipShield", msg.c_str());
     } else {
-        tray_icon_.ShowBalloonInfo(L"ClipShield", L"Restored secrets to protected clipboard.");
+        NotifyInfo(L"ClipShield", L"Restored secrets to protected clipboard.");
     }
 }
 
@@ -966,11 +904,11 @@ void ClipboardDaemon::TogglePauseProtection() {
     if (next_paused) {
         clear_timer_.Stop();
         tray_icon_.SetTooltip(L"ClipShield - Paused");
-        tray_icon_.ShowBalloonInfo(L"ClipShield", L"Automatic clipboard protection paused.");
+        NotifyInfo(L"ClipShield", L"Automatic clipboard protection paused.");
         LogMetadata("Protection paused by user");
     } else {
         tray_icon_.SetTooltip(L"ClipShield - Active");
-        tray_icon_.ShowBalloonInfo(L"ClipShield", L"Automatic clipboard protection resumed.");
+        NotifyInfo(L"ClipShield", L"Automatic clipboard protection resumed.");
         LogMetadata("Protection resumed by user");
     }
 }
@@ -980,7 +918,7 @@ void ClipboardDaemon::ClearRestoreVault(bool notify_user) {
     restore_vault_.Clear();
     LogMetadata("RAM restore vault cleared");
     if (notify_user) {
-        tray_icon_.ShowBalloonInfo(L"ClipShield", L"RAM restore vault cleared.");
+        NotifyInfo(L"ClipShield", L"RAM restore vault cleared.");
     }
 }
 
@@ -988,7 +926,7 @@ void ClipboardDaemon::ClearClipboardAndVaultNow() {
     clear_timer_.Stop();
     ClearRestoreVault(false);
     ClearClipboardUnconditional();
-    tray_icon_.ShowBalloonInfo(L"ClipShield", L"Clipboard and RAM restore vault cleared.");
+    NotifyInfo(L"ClipShield", L"Clipboard and RAM restore vault cleared.");
 }
 
 void ClipboardDaemon::ShowTrayContextMenu() {
@@ -1234,6 +1172,12 @@ void ClipboardDaemon::ArmVaultExpireTimer() {
         LogMetadata("Vault expiration timer armed seconds=" + std::to_string(config_.vault_timeout_seconds));
     } else {
         LogMetadata("Vault SetTimer failed err=" + std::to_string(vault_timer_.LastError()));
+    }
+}
+
+void ClipboardDaemon::NotifyInfo(const wchar_t* title, const wchar_t* body) noexcept {
+    if (config_.notifications_enabled) {
+        tray_icon_.ShowBalloonInfo(title, body);
     }
 }
 

@@ -68,6 +68,8 @@ add_test(NAME clipshield_unit_tests COMMAND clipshield_tests)
 if(WIN32)
     add_library(clipshield_daemon_lib STATIC
         daemon/src/clipboard_daemon.cpp
+        daemon/src/foreground_app.cpp
+        daemon/src/config_store.cpp
     )
     target_include_directories(clipshield_daemon_lib PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/daemon/src
@@ -77,6 +79,7 @@ if(WIN32)
         user32
         wtsapi32
         shell32
+        ole32
     )
     clipshield_configure_target(clipshield_daemon_lib FALSE)
 

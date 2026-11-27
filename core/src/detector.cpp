@@ -1023,6 +1023,141 @@ void ScanPhoneNumbers(std::string_view text, std::vector<Candidate>& out) {
     }
 }
 
+bool MatchesCustomCharset(char ch, CustomCharset charset) noexcept {
+    switch (charset) {
+        case CustomCharset::Alnum:
+            return IsAsciiAlnum(ch);
+        case CustomCharset::Hex:
+            return IsAsciiHex(ch);
+        case CustomCharset::Base64Url:
+            return IsBase64UrlChar(ch);
+        case CustomCharset::PrintableNoSpace: {
+            const unsigned char uch = static_cast<unsigned char>(ch);
+            return uch > 0x20 && uch < 0x7F;
+        }
+    }
+    return false;
+}
+
+void ScanCustomRules(
+    std::string_view text,
+    const std::vector<CustomRule>& rules,
+    std::vector<Candidate>& out) {
+    if (rules.empty() || text.empty()) {
+        return;
+    }
+
+    std::array<std::vector<const CustomRule*>, 256> by_first_byte;
+    std::size_t active_count = 0;
+    for (const auto& rule : rules) {
+        if (active_count >= kMaxCustomRules) {
+            break;
+        }
+        if (!rule.enabled || !IsValidCustomRule(rule)) {
+            continue;
+        }
+        by_first_byte[static_cast<unsigned char>(rule.prefix.front())].push_back(&rule);
+        ++active_count;
+    }
+    if (active_count == 0) {
+        return;
+    }
+    for (auto& bucket : by_first_byte) {
+        if (bucket.size() > 1) {
+            std::sort(bucket.begin(), bucket.end(), [](const CustomRule* a, const CustomRule* b) {
+                return a->prefix.size() > b->prefix.size();
+            });
+        }
+    }
+
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto& bucket = by_first_byte[static_cast<unsigned char>(text[i])];
+        if (bucket.empty()) {
+            continue;
+        }
+
+        const std::string_view tail = text.substr(i);
+        for (const CustomRule* rule : bucket) {
+            if (!tail.starts_with(rule->prefix)) {
+                continue;
+            }
+            if (IsTokenChar(rule->prefix.front()) && !HasLeftBoundary(text, i)) {
+                continue;
+            }
+
+            std::size_t cursor = i + rule->prefix.size();
+            std::size_t suffix_len = 0;
+            bool exceeded_max = false;
+            while (cursor < text.size() && MatchesCustomCharset(text[cursor], rule->charset)) {
+                ++suffix_len;
+                ++cursor;
+                if (suffix_len > rule->max_length) {
+                    exceeded_max = true;
+                    break;
+                }
+            }
+
+            if (exceeded_max || suffix_len < rule->min_length) {
+                continue;
+            }
+            if (rule->charset != CustomCharset::PrintableNoSpace && !HasRightBoundary(text, cursor)) {
+                continue;
+            }
+
+            const std::size_t total_len = cursor - i;
+            out.push_back(Candidate{
+                Finding{
+                    FindingType::CustomRule,
+                    Severity::High,
+                    i,
+                    total_len,
+                    rule->name,
+                    std::string(text.substr(i, total_len))
+                },
+                96
+            });
+            i = cursor - 1;
+            break;
+        }
+    }
+}
+
+bool IsFindingAllowlisted(
+    std::string_view text,
+    const Finding& finding,
+    const std::vector<std::string_view>& valid_allowlist) noexcept {
+    const std::size_t start = finding.start;
+    const std::size_t end = start + finding.length;
+
+    for (std::string_view allowed : valid_allowlist) {
+        if (finding.matched_text == allowed) {
+            return true;
+        }
+        if (allowed.size() < finding.length) {
+            continue;
+        }
+
+        const std::size_t L = allowed.size();
+        const std::size_t window_start = (end > L) ? (end - L) : 0;
+        const std::size_t window_end = std::min(text.size(), start + L);
+        if (window_end - window_start < L) {
+            continue;
+        }
+
+        const std::string_view window = text.substr(window_start, window_end - window_start);
+        std::size_t search_pos = 0;
+        while ((search_pos = window.find(allowed, search_pos)) != std::string_view::npos) {
+            const std::size_t abs_start = window_start + search_pos;
+            const std::size_t abs_end = abs_start + L;
+            if (abs_start <= start && abs_end >= end) {
+                return true;
+            }
+            ++search_pos;
+        }
+    }
+    return false;
+}
+
 std::string_view PlaceholderTag(FindingType type) noexcept {
     switch (type) {
         case FindingType::PemPrivateKey: return "PRIVATE_KEY";
@@ -1037,6 +1172,7 @@ std::string_view PlaceholderTag(FindingType type) noexcept {
         case FindingType::SpanishDniNie: return "DNI_NIE";
         case FindingType::Email: return "EMAIL";
         case FindingType::PhoneNumber: return "PHONE";
+        case FindingType::CustomRule: return "CUSTOM_SECRET";
     }
     return "SECRET";
 }
@@ -1229,6 +1365,34 @@ void SanitizeResult::ClearSecrets() noexcept {
     restore_map.Clear();
 }
 
+bool IsValidCustomRule(const CustomRule& rule) noexcept {
+    if (rule.name.empty() || rule.name.size() > kMaxCustomRuleNameLen) {
+        return false;
+    }
+    for (char ch : rule.name) {
+        const unsigned char uch = static_cast<unsigned char>(ch);
+        if (uch < 0x20 || uch == 0x7F) {
+            return false;
+        }
+    }
+
+    if (rule.prefix.size() < kMinCustomRulePrefixLen || rule.prefix.size() > kMaxCustomRulePrefixLen) {
+        return false;
+    }
+    for (char ch : rule.prefix) {
+        const unsigned char uch = static_cast<unsigned char>(ch);
+        if (uch <= 0x20 || uch == 0x7F) {
+            return false;
+        }
+    }
+
+    if (rule.min_length == 0 || rule.max_length < rule.min_length ||
+        rule.max_length > kMaxCustomTokenSuffixLen) {
+        return false;
+    }
+    return true;
+}
+
 std::string_view FindingTypeLabel(FindingType type) noexcept {
     switch (type) {
         case FindingType::PemPrivateKey: return "PEM / SSH Private Key";
@@ -1243,6 +1407,7 @@ std::string_view FindingTypeLabel(FindingType type) noexcept {
         case FindingType::SpanishDniNie: return "Spanish DNI/NIE";
         case FindingType::Email: return "Email";
         case FindingType::PhoneNumber: return "Phone Number";
+        case FindingType::CustomRule: return "Custom Rule";
     }
     return "Unknown";
 }
@@ -1275,6 +1440,7 @@ ScanResult ScanText(std::string_view text, const DetectorConfig& config) {
     }
 
     std::vector<Candidate> candidates;
+    if (!config.custom_rules.empty()) ScanCustomRules(text, config.custom_rules, candidates);
     if (config.detect_pem_keys) ScanPemKeys(text, candidates);
     if (config.detect_api_keys) ScanApiKeys(text, candidates);
     if (config.detect_jwts) ScanJwts(text, candidates);
@@ -1294,6 +1460,19 @@ ScanResult ScanText(std::string_view text, const DetectorConfig& config) {
     if (config.detect_emails) ScanEmails(text, candidates);
     if (config.detect_phones) ScanPhoneNumbers(text, candidates);
 
+    std::vector<std::string_view> valid_allowlist;
+    if (!config.allowlist_literals.empty()) {
+        valid_allowlist.reserve(std::min(config.allowlist_literals.size(), kMaxAllowlistLiterals));
+        for (const auto& entry : config.allowlist_literals) {
+            if (valid_allowlist.size() >= kMaxAllowlistLiterals) {
+                break;
+            }
+            if (entry.size() >= kMinAllowlistLiteralLen && entry.size() <= kMaxAllowlistLiteralLen) {
+                valid_allowlist.emplace_back(entry);
+            }
+        }
+    }
+
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
         if (a.priority != b.priority) {
             return a.priority > b.priority;
@@ -1305,6 +1484,9 @@ ScanResult ScanText(std::string_view text, const DetectorConfig& config) {
     });
 
     for (auto& cand : candidates) {
+        if (!valid_allowlist.empty() && IsFindingAllowlisted(text, cand.finding, valid_allowlist)) {
+            continue;
+        }
         const std::size_t cand_start = cand.finding.start;
         const std::size_t cand_end = cand_start + cand.finding.length;
         const bool overlaps = std::any_of(result.findings.begin(), result.findings.end(), [&](const Finding& existing) {

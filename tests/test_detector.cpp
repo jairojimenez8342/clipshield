@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -419,6 +420,173 @@ void TestPhoneNumberDetection() {
     Expect(neg.findings.empty(), "Phone trap corpus must yield 0 findings");
 }
 
+void TestCustomRulesAndAllowlist() {
+    using namespace clipshield;
+
+    const CustomRule valid_rule{
+        "Internal Token", "acme_sec_", 8, 64, CustomCharset::Alnum, true};
+    Expect(IsValidCustomRule(valid_rule), "Valid Alnum CustomRule is accepted");
+
+    {
+        CustomRule bad_empty_name = valid_rule;
+        bad_empty_name.name.clear();
+        Expect(!IsValidCustomRule(bad_empty_name), "Empty CustomRule name rejected");
+
+        CustomRule bad_long_name = valid_rule;
+        bad_long_name.name.assign(kMaxCustomRuleNameLen + 1, 'n');
+        Expect(!IsValidCustomRule(bad_long_name), "CustomRule name > 64 bytes rejected");
+
+        CustomRule bad_ctrl_name = valid_rule;
+        bad_ctrl_name.name = "Bad\nName";
+        Expect(!IsValidCustomRule(bad_ctrl_name), "CustomRule name with newline rejected");
+
+        CustomRule bad_del_name = valid_rule;
+        bad_del_name.name = "Bad\x7fName";
+        Expect(!IsValidCustomRule(bad_del_name), "CustomRule name with DEL rejected");
+
+        CustomRule bad_nul_name = valid_rule;
+        bad_nul_name.name = std::string("Null\0Name", 9);
+        Expect(!IsValidCustomRule(bad_nul_name), "CustomRule name with NUL rejected");
+    }
+
+    {
+        CustomRule bad_space_prefix = valid_rule;
+        bad_space_prefix.prefix = "acme sec_";
+        Expect(!IsValidCustomRule(bad_space_prefix), "CustomRule prefix with space rejected");
+
+        CustomRule bad_ctrl_prefix = valid_rule;
+        bad_ctrl_prefix.prefix = "acme\t_";
+        Expect(!IsValidCustomRule(bad_ctrl_prefix), "CustomRule prefix with tab rejected");
+
+        CustomRule bad_nul_prefix = valid_rule;
+        bad_nul_prefix.prefix = std::string("ac\0me_", 6);
+        Expect(!IsValidCustomRule(bad_nul_prefix), "CustomRule prefix with NUL rejected");
+
+        CustomRule bad_short_prefix = valid_rule;
+        bad_short_prefix.prefix = "ab";
+        Expect(!IsValidCustomRule(bad_short_prefix), "CustomRule prefix < 3 bytes rejected");
+
+        CustomRule bad_long_prefix = valid_rule;
+        bad_long_prefix.prefix.assign(kMaxCustomRulePrefixLen + 1, 'p');
+        Expect(!IsValidCustomRule(bad_long_prefix), "CustomRule prefix > 64 bytes rejected");
+
+        CustomRule bad_zero_min = valid_rule;
+        bad_zero_min.min_length = 0;
+        Expect(!IsValidCustomRule(bad_zero_min), "CustomRule min_length == 0 rejected");
+
+        CustomRule bad_min_gt_max = valid_rule;
+        bad_min_gt_max.min_length = 20;
+        bad_min_gt_max.max_length = 10;
+        Expect(!IsValidCustomRule(bad_min_gt_max), "CustomRule min_length > max_length rejected");
+
+        CustomRule bad_huge_max = valid_rule;
+        bad_huge_max.max_length = kMaxCustomTokenSuffixLen + 1;
+        Expect(!IsValidCustomRule(bad_huge_max), "CustomRule max_length > 256 rejected");
+    }
+
+    DetectorConfig cfg;
+    cfg.custom_rules = {
+        CustomRule{"Acme Token", "acme_tok_", 8, 16, CustomCharset::Alnum, true},
+        CustomRule{"Hex Digest", "hex_", 8, 8, CustomCharset::Hex, true},
+        CustomRule{"B64U Key", "b64u_", 8, 32, CustomCharset::Base64Url, true},
+        CustomRule{"Printable Secret", "pns_", 6, 24, CustomCharset::PrintableNoSpace, true},
+        CustomRule{"Disabled Rule", "dis_", 6, 32, CustomCharset::Alnum, false},
+        CustomRule{"Corp GitHub", "ghp_", 16, 64, CustomCharset::Alnum, true}
+    };
+
+    {
+        const std::string input = "t1=acme_tok_AbCd1234 ";
+        const auto scan = ScanText(input, cfg);
+        Expect(scan.findings.size() == 1 &&
+                   scan.findings[0].type == FindingType::CustomRule,
+               "Alnum custom rule matches exact finding type");
+        Expect(FindingTypeLabel(FindingType::CustomRule) == "Custom Rule",
+               "CustomRule label matches expected metadata string");
+
+        const auto sanitized = SanitizeText(input, cfg);
+        Expect(sanitized.sanitized_text == "t1=[CUSTOM_SECRET_1] ",
+               "CustomRule uses [CUSTOM_SECRET_N] placeholder");
+        Expect(RestoreText(sanitized.sanitized_text, sanitized.restore_map) == input,
+               "CustomRule sanitize+restore round-trip preserves original text");
+    }
+
+    {
+        const auto hex_ok = ScanText("h=hex_deadbeef ", cfg);
+        Expect(hex_ok.findings.size() == 1 &&
+                   hex_ok.findings[0].type == FindingType::CustomRule,
+               "Hex custom rule matches exact 8-hex-digit token");
+
+        // HasRightBoundary trap: invalid 'g' adjacent to hex token must not truncate or match.
+        const auto hex_trap = ScanText("h=hex_deadbeefg ", cfg);
+        Expect(hex_trap.findings.empty(),
+               "Hex custom rule rejects non-hex alphanumeric suffix without truncating");
+
+        const auto hex_over_max = ScanText("h=hex_deadbeef00 ", cfg);
+        Expect(hex_over_max.findings.empty(),
+               "Hex custom rule rejects token longer than max_length");
+    }
+
+    {
+        const auto b64u_ok = ScanText("b=b64u_aB3_-z9Q0 ", cfg);
+        Expect(b64u_ok.findings.size() == 1 &&
+                   b64u_ok.findings[0].type == FindingType::CustomRule,
+               "Base64Url custom rule matches [-_A-Za-z0-9]");
+
+        const auto pns_ok = SanitizeText("p=pns_a!@#12 next", cfg);
+        Expect(pns_ok.findings.size() == 1 &&
+                   pns_ok.sanitized_text == "p=[CUSTOM_SECRET_1] next",
+               "PrintableNoSpace custom rule stops at whitespace");
+
+        const auto alnum_too_short = ScanText("acme_tok_1234567 ", cfg);
+        Expect(alnum_too_short.findings.empty(),
+               "CustomRule shorter than min_length is ignored");
+
+        const auto alnum_too_long = ScanText("acme_tok_12345678901234567 ", cfg);
+        Expect(alnum_too_long.findings.empty(),
+               "CustomRule exceeding max_length is rejected without truncating");
+
+        const auto disabled = ScanText("dis_AbCd123456 ", cfg);
+        Expect(disabled.findings.empty(),
+               "Disabled CustomRule does not trigger findings");
+    }
+
+    {
+        const auto override_scan = ScanText(std::string("token=gh") + "p_CustomRuleOverrideToken12345", cfg);
+        Expect(override_scan.findings.size() == 1 &&
+                   override_scan.findings[0].type == FindingType::CustomRule,
+               "CustomRule priority outranks generic ApiKey on overlapping prefix");
+    }
+
+    {
+        DetectorConfig allow_cfg;
+        allow_cfg.allowlist_literals = {
+            std::string("sk") + "_live_DummyAllowlisted123456",
+            "postgres://demo:DemoPass99@localhost:5432/app",
+            "bad",
+            std::string(600, 'Z') + "sk" + "_live_OversizedEntrySecret999"
+        };
+
+        Expect(ScanText(std::string("key=sk") + "_live_DummyAllowlisted123456", allow_cfg).findings.empty(),
+               "Exact allowlist literal suppresses finding");
+
+        Expect(ScanText("dsn=postgres://demo:DemoPass99@localhost:5432/app ok", allow_cfg)
+                   .findings.empty(),
+               "Enclosing allowlist literal suppresses contained URI credential");
+
+        const auto mixed = ScanText(
+            std::string("dsn=postgres://demo:DemoPass99@localhost:5432/app real=sk") + "_live_RealProdSecret987654",
+            allow_cfg);
+        Expect(mixed.findings.size() == 1 && mixed.findings[0].type == FindingType::ApiKey,
+               "Non-allowlisted secret in same text remains detected");
+
+        const auto oversized_ignored = ScanText(
+            std::string("ctx bad sk") + "_live_OversizedEntrySecret999", allow_cfg);
+        Expect(oversized_ignored.findings.size() == 1 &&
+                   oversized_ignored.findings[0].type == FindingType::ApiKey,
+               "Allowlist entries < 6 or > 512 bytes are safely ignored");
+    }
+}
+
 void TestPerformanceUnderFiveMilliseconds() {
     std::string payload;
     payload.reserve(8192);
@@ -434,13 +602,28 @@ void TestPerformanceUnderFiveMilliseconds() {
         "postgres://dbuser:SuperSecret99@db.example.com:5432/prod\n"
         "contact@example.com ES91 2100 0418 4502 0005 1332 12345678Z\n");
 
-    volatile std::size_t sink = clipshield::SanitizeText(payload).findings.size();
+    clipshield::DetectorConfig perf_cfg;
+    for (int i = 0; i < 16; ++i) {
+        perf_cfg.custom_rules.push_back(clipshield::CustomRule{
+            "Rule " + std::to_string(i),
+            "crule_" + std::to_string(i) + "_",
+            8,
+            64,
+            clipshield::CustomCharset::Alnum,
+            true});
+    }
+    for (int i = 0; i < 32; ++i) {
+        perf_cfg.allowlist_literals.push_back(
+            "https://allow.example.com/static/sample-token-" + std::to_string(i));
+    }
+
+    volatile std::size_t sink = clipshield::SanitizeText(payload, perf_cfg).findings.size();
     (void)sink;
 
     constexpr int kIterations = 50;
     const auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < kIterations; ++i) {
-        const auto res = clipshield::SanitizeText(payload);
+        const auto res = clipshield::SanitizeText(payload, perf_cfg);
         sink += res.findings.size();
     }
     const auto end = std::chrono::steady_clock::now();
@@ -448,8 +631,8 @@ void TestPerformanceUnderFiveMilliseconds() {
     const double total_ms = std::chrono::duration<double, std::milli>(end - start).count();
     const double avg_ms = total_ms / static_cast<double>(kIterations);
     constexpr double kMaxAllowedMs = kIsAsanBuild ? 25.0 : 5.0;
-    std::cout << "[Benchmark] ~8 KB payload SanitizeText avg: " << avg_ms
-              << " ms (limit: " << kMaxAllowedMs << " ms)\n";
+    std::cout << "[Benchmark] ~8 KB payload SanitizeText avg (16 rules + 32 allowlist): "
+              << avg_ms << " ms (limit: " << kMaxAllowedMs << " ms)\n";
     Expect(avg_ms < kMaxAllowedMs, "Average clipboard event analysis must remain within latency budget");
 }
 
@@ -474,6 +657,7 @@ int main() {
     TestSecureWipeAndRestoreMapClear();
     TestBasicAuthDetection();
     TestPhoneNumberDetection();
+    TestCustomRulesAndAllowlist();
     TestPerformanceUnderFiveMilliseconds();
 
     if (g_failures == 0) {

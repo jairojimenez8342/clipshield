@@ -8,6 +8,14 @@
 namespace clipshield {
 
 inline constexpr std::size_t kDefaultMaxInputBytes = 2ULL * 1024ULL * 1024ULL; // 2 MB
+inline constexpr std::size_t kMaxCustomRules = 64;
+inline constexpr std::size_t kMaxCustomRuleNameLen = 64;
+inline constexpr std::size_t kMinCustomRulePrefixLen = 3;
+inline constexpr std::size_t kMaxCustomRulePrefixLen = 64;
+inline constexpr std::size_t kMaxCustomTokenSuffixLen = 256;
+inline constexpr std::size_t kMaxAllowlistLiterals = 128;
+inline constexpr std::size_t kMinAllowlistLiteralLen = 6;
+inline constexpr std::size_t kMaxAllowlistLiteralLen = 512;
 
 /**
  * Portable compiler-barrier-safe zeroing for sensitive RAM buffers (pure C++20).
@@ -32,8 +40,27 @@ enum class FindingType {
     Iban,
     SpanishDniNie,
     Email,
-    PhoneNumber
+    PhoneNumber,
+    CustomRule
 };
+
+enum class CustomCharset {
+    Alnum,
+    Hex,
+    Base64Url,
+    PrintableNoSpace
+};
+
+struct CustomRule {
+    std::string name;
+    std::string prefix;
+    std::size_t min_length = 8;
+    std::size_t max_length = 128;
+    CustomCharset charset = CustomCharset::Alnum;
+    bool enabled = true;
+};
+
+[[nodiscard]] bool IsValidCustomRule(const CustomRule& rule) noexcept;
 
 enum class Severity {
     Low,
@@ -97,6 +124,8 @@ struct DetectorConfig {
     double min_bearer_entropy = 2.6;
     double min_env_entropy = 2.6;
     std::size_t max_input_bytes = kDefaultMaxInputBytes; // 0 disables size cap
+    std::vector<CustomRule> custom_rules;
+    std::vector<std::string> allowlist_literals;
 };
 
 struct ScanResult {
