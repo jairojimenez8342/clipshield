@@ -23,6 +23,12 @@ constexpr bool kIsAsanBuild = false;
 constexpr bool kIsAsanBuild = false;
 #endif
 
+#if defined(NDEBUG)
+constexpr bool kIsDebugBuild = false;
+#else
+constexpr bool kIsDebugBuild = true;
+#endif
+
 int g_failures = 0;
 
 void Expect(bool condition, const char* label) {
@@ -630,7 +636,7 @@ void TestPerformanceUnderFiveMilliseconds() {
 
     const double total_ms = std::chrono::duration<double, std::milli>(end - start).count();
     const double avg_ms = total_ms / static_cast<double>(kIterations);
-    constexpr double kMaxAllowedMs = kIsAsanBuild ? 25.0 : 5.0;
+    constexpr double kMaxAllowedMs = (kIsAsanBuild || kIsDebugBuild) ? 25.0 : 5.0;
     std::cout << "[Benchmark] ~8 KB payload SanitizeText avg (16 rules + 32 allowlist): "
               << avg_ms << " ms (limit: " << kMaxAllowedMs << " ms)\n";
     Expect(avg_ms < kMaxAllowedMs, "Average clipboard event analysis must remain within latency budget");
