@@ -7,49 +7,90 @@ on:
     branches: [ main, master ]
 
 jobs:
-  windows-msvc:
-    runs-on: windows-latest
-    strategy:
-      matrix:
-        config: [ Debug, Release ]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Configure CMake (MSVC x64)
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-
-      - name: Build (${{ matrix.config }})
-        run: cmake --build build --config ${{ matrix.config }}
-
-      - name: Run Unit Tests & Latency Benchmark
-        run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
-
-      - name: Generate SHA-256 Checksums
-        if: matrix.config == 'Release'
-        shell: pwsh
-        run: |
-          Get-FileHash build\Release\clipshield.exe -Algorithm SHA256 | Format-List
-
   linux-core-portability:
-    # Verifies clipshield_core & tests have zero <windows.h> / Win32 dependencies.
+    # Verifies clipshield_core, clipshield CLI, and core unit tests have zero Win32/WebView2 dependencies.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure CMake (g++ C++20)
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Verify Core Source Purity (Zero Win32 / WebView2 Includes)
+        run: |
+          if grep -rnE "windows\.h|win32|WebView2" core/; then
+            echo "Found forbidden platform dependency in core/"
+            exit 1
+          fi
 
-      - name: Build
-        run: cmake --build build -j
+      - name: Configure & Test Linux Release (g++ C++20)
+        run: |
+          cmake -S . -B build_release -DCMAKE_BUILD_TYPE=Release
+          cmake --build build_release -j
+          ctest --test-dir build_release --output-on-failure
 
-      - name: Run Unit Tests & Latency Benchmark
-        run: ctest --test-dir build --output-on-failure
+      - name: Configure & Test Linux Debug (g++ C++20)
+        run: |
+          cmake -S . -B build_debug -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build_debug -j
+          ctest --test-dir build_debug --output-on-failure
 
-      - name: Configure CMake (g++ C++20 + ASan)
-        run: cmake -S . -B build_asan -DCMAKE_BUILD_TYPE=Debug -DCLIPSHIELD_ENABLE_ASAN=ON
+      - name: Configure & Test Linux Debug + ASan
+        run: |
+          cmake -S . -B build_asan -DCMAKE_BUILD_TYPE=Debug -DCLIPSHIELD_ENABLE_ASAN=ON
+          cmake --build build_asan -j
+          ctest --test-dir build_asan --output-on-failure
 
-      - name: Build (ASan)
-        run: cmake --build build_asan -j
+  windows-msvc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Run Unit Tests & Latency Benchmark (ASan)
-        run: ctest --test-dir build_asan --output-on-failure
+      - name: Setup MSVC x64 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure, Build & Test Default (Debug & Release)
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake --build build --config Debug
+          ctest --test-dir build -C Debug --output-on-failure
+          cmake --build build --config Release
+          ctest --test-dir build -C Release --output-on-failure
+
+      - name: Verify Zero Networking Imports on Dynamic Release Binaries
+        shell: pwsh
+        run: |
+          ./scripts/verify_binary_imports.ps1 -BinaryPath ./build/Release/clipshield_daemon.exe
+          ./scripts/verify_binary_imports.ps1 -BinaryPath ./build/Release/clipshield.exe
+
+      - name: Configure, Build & Test ASan (Debug & Release)
+        shell: pwsh
+        run: |
+          cmake -S . -B build_asan -G "Visual Studio 17 2022" -A x64 -DCLIPSHIELD_ENABLE_ASAN=ON -DCLIPSHIELD_WEBVIEW2_DIR="$PWD/build/_deps/webview2/build/native"
+          cmake --build build_asan --config Debug
+          ctest --test-dir build_asan -C Debug --output-on-failure
+          cmake --build build_asan --config Release
+          ctest --test-dir build_asan -C Release --output-on-failure
+          Remove-Item -Recurse -Force build_asan
+
+      - name: Package Static-CRT (/MT) Release & Enforce Import Security Gate
+        shell: pwsh
+        run: |
+          ./scripts/package_release.ps1 -Version "1.0.0"
+
+      - name: Verify SHA256SUMS.txt Integrity
+        shell: pwsh
+        run: |
+          $lines = Get-Content ./dist/SHA256SUMS.txt
+          foreach ($line in $lines) {
+            if ($line -match '^([0-9a-f]{64})\s\s(.+)$') {
+              $expected = $Matches[1]
+              $target = Join-Path "./dist" $Matches[2]
+              $actual = (Get-FileHash -Path $target -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($expected -ne $actual) {
+                throw "Checksum mismatch for $($Matches[2]): expected $expected got $actual"
+              }
+            } else {
+              throw "Malformed SHA256SUMS line: $line"
+            }
+          }

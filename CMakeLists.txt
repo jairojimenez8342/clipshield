@@ -6,6 +6,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(CLIPSHIELD_ENABLE_ASAN "Enable AddressSanitizer" OFF)
+option(CLIPSHIELD_STATIC_CRT "Link MSVC static C/C++ runtime (/MT) when ASan is disabled" OFF)
+
+if(MSVC)
+    if(CLIPSHIELD_ENABLE_ASAN AND CLIPSHIELD_STATIC_CRT)
+        message(STATUS "Disabling CLIPSHIELD_STATIC_CRT because MSVC ASan requires dynamic CRT (/MD).")
+    elseif(CLIPSHIELD_STATIC_CRT)
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    endif()
+endif()
 
 if(CLIPSHIELD_ENABLE_ASAN AND MSVC)
     # MSVC rejects combining /RTC1 (default in Debug) with /fsanitize=address (D8016).

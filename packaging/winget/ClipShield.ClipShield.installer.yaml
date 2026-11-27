@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: ClipShield.ClipShield
+PackageVersion: 1.0.0
+InstallerType: zip
+NestedInstallerType: portable
+Scope: user
+NestedInstallerFiles:
+  - RelativeFilePath: clipshield_daemon.exe
+    PortableCommandAlias: clipshield-daemon
+  - RelativeFilePath: clipshield.exe
+    PortableCommandAlias: clipshield
+Installers:
+  - Architecture: x64
+    InstallerUrl: __RELEASE_ZIP_URL__
+    InstallerSha256: __RELEASE_ZIP_SHA256__
+ManifestType: installer
+ManifestVersion: 1.6.0
