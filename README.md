@@ -17,7 +17,7 @@ ClipShield sits quietly in your Windows 11 system tray (`asInvoker`, zero Admin 
 3. **Restore AI Reply (`Ctrl + Alt + R`):** Restores placeholders in an AI response back to real secrets on a **Win+V-protected clipboard** (hidden from clipboard history and auto-cleared after timeout).
 4. **0 MB WebView2 in idle:** Settings run inside a local WebView2 dashboard loaded on demand via `NavigateToString` and completely torn down (`0` `msedgewebview2.exe` child processes) when closed.
 
-<!-- Add your 30-45s demo GIF or video here before posting publicly -->
+https://github.com/user-attachments/assets/ee87ee93-0473-428f-b316-ce2ff55271c3
 
 ### Workflow at a Glance
 
