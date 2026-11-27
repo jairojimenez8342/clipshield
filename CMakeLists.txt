@@ -64,3 +64,32 @@ target_link_libraries(clipshield_tests PRIVATE clipshield_core)
 clipshield_configure_target(clipshield_tests TRUE)
 
 add_test(NAME clipshield_unit_tests COMMAND clipshield_tests)
+
+if(WIN32)
+    add_library(clipshield_daemon_lib STATIC
+        daemon/src/clipboard_daemon.cpp
+    )
+    target_include_directories(clipshield_daemon_lib PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/daemon/src
+    )
+    target_link_libraries(clipshield_daemon_lib PUBLIC
+        clipshield_core
+        user32
+        wtsapi32
+    )
+    clipshield_configure_target(clipshield_daemon_lib FALSE)
+
+    add_executable(clipshield_daemon
+        daemon/src/main.cpp
+    )
+    target_link_libraries(clipshield_daemon PRIVATE clipshield_daemon_lib)
+    clipshield_configure_target(clipshield_daemon TRUE)
+
+    add_executable(clipshield_daemon_tests
+        tests/test_daemon_win32.cpp
+    )
+    target_link_libraries(clipshield_daemon_tests PRIVATE clipshield_daemon_lib)
+    clipshield_configure_target(clipshield_daemon_tests TRUE)
+
+    add_test(NAME clipshield_daemon_unit_tests COMMAND clipshield_daemon_tests)
+endif()

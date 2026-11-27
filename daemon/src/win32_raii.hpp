@@ -1,0 +1,357 @@
+#pragma once
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <windows.h>
+#include <wtsapi32.h>
+
+#include <cstddef>
+#include <string>
+
+namespace clipshield::daemon {
+
+/** Zeroes active wchar_t contents of a std::wstring safely and clears it. */
+inline void SecureZeroWString(std::wstring& value) noexcept {
+    if (!value.empty()) {
+        ::SecureZeroMemory(value.data(), value.size() * sizeof(wchar_t));
+        value.clear();
+    }
+}
+
+class ScopedWStringWipe {
+public:
+    explicit ScopedWStringWipe(std::wstring& target) noexcept
+        : target_(target) {}
+
+    ~ScopedWStringWipe() noexcept {
+        SecureZeroWString(target_);
+    }
+
+    ScopedWStringWipe(const ScopedWStringWipe&) = delete;
+    ScopedWStringWipe& operator=(const ScopedWStringWipe&) = delete;
+
+private:
+    std::wstring& target_;
+};
+
+/**
+ * Owns an HGLOBAL allocated with GlobalAlloc until ownership is transferred
+ * via Release() (only after SetClipboardData succeeds).
+ */
+class UniqueHGlobal {
+public:
+    explicit UniqueHGlobal(HGLOBAL handle = nullptr) noexcept
+        : handle_(handle) {}
+
+    ~UniqueHGlobal() noexcept {
+        Reset();
+    }
+
+    UniqueHGlobal(const UniqueHGlobal&) = delete;
+    UniqueHGlobal& operator=(const UniqueHGlobal&) = delete;
+
+    UniqueHGlobal(UniqueHGlobal&& other) noexcept
+        : handle_(other.Release()) {}
+
+    UniqueHGlobal& operator=(UniqueHGlobal&& other) noexcept {
+        if (this != &other) {
+            Reset(other.Release());
+        }
+        return *this;
+    }
+
+    void Reset(HGLOBAL new_handle = nullptr) noexcept {
+        if (handle_ != nullptr) {
+            ::GlobalFree(handle_);
+        }
+        handle_ = new_handle;
+    }
+
+    [[nodiscard]] HGLOBAL Get() const noexcept {
+        return handle_;
+    }
+
+    [[nodiscard]] HGLOBAL Release() noexcept {
+        HGLOBAL h = handle_;
+        handle_ = nullptr;
+        return h;
+    }
+
+    explicit operator bool() const noexcept {
+        return handle_ != nullptr;
+    }
+
+private:
+    HGLOBAL handle_ = nullptr;
+};
+
+/**
+ * Pairs GlobalLock with GlobalUnlock in RAII scope.
+ * Must always be destroyed before passing handle to SetClipboardData.
+ */
+class GlobalLockGuard {
+public:
+    explicit GlobalLockGuard(HGLOBAL handle) noexcept
+        : handle_(handle) {
+        if (handle_ != nullptr) {
+            byte_size_ = ::GlobalSize(handle_);
+            ::SetLastError(NO_ERROR);
+            data_ = ::GlobalLock(handle_);
+            if (data_ == nullptr) {
+                last_error_ = ::GetLastError();
+            }
+        }
+    }
+
+    ~GlobalLockGuard() noexcept {
+        if (data_ != nullptr && handle_ != nullptr) {
+            ::SetLastError(NO_ERROR);
+            (void)::GlobalUnlock(handle_);
+        }
+    }
+
+    GlobalLockGuard(const GlobalLockGuard&) = delete;
+    GlobalLockGuard& operator=(const GlobalLockGuard&) = delete;
+
+    [[nodiscard]] void* Data() const noexcept {
+        return data_;
+    }
+
+    [[nodiscard]] std::size_t ByteSize() const noexcept {
+        return byte_size_;
+    }
+
+    [[nodiscard]] DWORD LastError() const noexcept {
+        return last_error_;
+    }
+
+private:
+    HGLOBAL handle_ = nullptr;
+    void* data_ = nullptr;
+    std::size_t byte_size_ = 0;
+    DWORD last_error_ = NO_ERROR;
+};
+
+/**
+ * Opens the system clipboard with bounded retries to handle transient locks
+ * from browsers/IDEs during Ctrl+C, and closes it deterministically.
+ */
+class ClipboardGuard {
+public:
+    explicit ClipboardGuard(
+        HWND owner,
+        int max_attempts = 5,
+        DWORD retry_delay_ms = 10) noexcept {
+        for (int attempt = 0; attempt < max_attempts; ++attempt) {
+            ::SetLastError(NO_ERROR);
+            if (::OpenClipboard(owner) != FALSE) {
+                is_open_ = true;
+                last_error_ = NO_ERROR;
+                return;
+            }
+            last_error_ = ::GetLastError();
+            if (attempt + 1 < max_attempts) {
+                ::Sleep(retry_delay_ms);
+            }
+        }
+    }
+
+    ~ClipboardGuard() noexcept {
+        if (is_open_) {
+            (void)::CloseClipboard();
+        }
+    }
+
+    ClipboardGuard(const ClipboardGuard&) = delete;
+    ClipboardGuard& operator=(const ClipboardGuard&) = delete;
+
+    [[nodiscard]] bool IsOpen() const noexcept {
+        return is_open_;
+    }
+
+    [[nodiscard]] DWORD LastError() const noexcept {
+        return last_error_;
+    }
+
+private:
+    bool is_open_ = false;
+    DWORD last_error_ = NO_ERROR;
+};
+
+class WindowHandleGuard {
+public:
+    WindowHandleGuard() = default;
+    explicit WindowHandleGuard(HWND hwnd) noexcept
+        : hwnd_(hwnd) {}
+
+    ~WindowHandleGuard() noexcept {
+        Reset();
+    }
+
+    WindowHandleGuard(const WindowHandleGuard&) = delete;
+    WindowHandleGuard& operator=(const WindowHandleGuard&) = delete;
+
+    void Reset(HWND new_hwnd = nullptr) noexcept {
+        if (hwnd_ != nullptr && ::IsWindow(hwnd_) != FALSE) {
+            (void)::DestroyWindow(hwnd_);
+        }
+        hwnd_ = new_hwnd;
+    }
+
+    HWND Release() noexcept {
+        HWND h = hwnd_;
+        hwnd_ = nullptr;
+        return h;
+    }
+
+    [[nodiscard]] HWND Get() const noexcept {
+        return hwnd_;
+    }
+
+    explicit operator bool() const noexcept {
+        return hwnd_ != nullptr;
+    }
+
+private:
+    HWND hwnd_ = nullptr;
+};
+
+class ClipboardListenerGuard {
+public:
+    ClipboardListenerGuard() = default;
+    ~ClipboardListenerGuard() noexcept {
+        Reset();
+    }
+
+    ClipboardListenerGuard(const ClipboardListenerGuard&) = delete;
+    ClipboardListenerGuard& operator=(const ClipboardListenerGuard&) = delete;
+
+    [[nodiscard]] bool Attach(HWND hwnd) noexcept {
+        Reset();
+        if (hwnd == nullptr) {
+            return false;
+        }
+        ::SetLastError(NO_ERROR);
+        if (::AddClipboardFormatListener(hwnd) == FALSE) {
+            last_error_ = ::GetLastError();
+            return false;
+        }
+        hwnd_ = hwnd;
+        last_error_ = NO_ERROR;
+        return true;
+    }
+
+    void Reset() noexcept {
+        if (hwnd_ != nullptr && ::IsWindow(hwnd_) != FALSE) {
+            (void)::RemoveClipboardFormatListener(hwnd_);
+        }
+        hwnd_ = nullptr;
+    }
+
+    [[nodiscard]] DWORD LastError() const noexcept {
+        return last_error_;
+    }
+
+private:
+    HWND hwnd_ = nullptr;
+    DWORD last_error_ = NO_ERROR;
+};
+
+class WtsSessionGuard {
+public:
+    WtsSessionGuard() = default;
+    ~WtsSessionGuard() noexcept {
+        Reset();
+    }
+
+    WtsSessionGuard(const WtsSessionGuard&) = delete;
+    WtsSessionGuard& operator=(const WtsSessionGuard&) = delete;
+
+    [[nodiscard]] bool Attach(HWND hwnd, DWORD flags = NOTIFY_FOR_THIS_SESSION) noexcept {
+        Reset();
+        if (hwnd == nullptr) {
+            return false;
+        }
+        ::SetLastError(NO_ERROR);
+        if (::WTSRegisterSessionNotification(hwnd, flags) == FALSE) {
+            last_error_ = ::GetLastError();
+            return false;
+        }
+        hwnd_ = hwnd;
+        last_error_ = NO_ERROR;
+        return true;
+    }
+
+    void Reset() noexcept {
+        if (hwnd_ != nullptr && ::IsWindow(hwnd_) != FALSE) {
+            (void)::WTSUnRegisterSessionNotification(hwnd_);
+        }
+        hwnd_ = nullptr;
+    }
+
+    [[nodiscard]] DWORD LastError() const noexcept {
+        return last_error_;
+    }
+
+private:
+    HWND hwnd_ = nullptr;
+    DWORD last_error_ = NO_ERROR;
+};
+
+class TimerGuard {
+public:
+    TimerGuard() = default;
+    ~TimerGuard() noexcept {
+        Stop();
+    }
+
+    TimerGuard(const TimerGuard&) = delete;
+    TimerGuard& operator=(const TimerGuard&) = delete;
+
+    [[nodiscard]] bool Start(HWND hwnd, UINT_PTR timer_id, UINT elapsed_ms) noexcept {
+        Stop();
+        if (hwnd == nullptr || elapsed_ms == 0) {
+            return false;
+        }
+        ::SetLastError(NO_ERROR);
+        if (::SetTimer(hwnd, timer_id, elapsed_ms, nullptr) == 0) {
+            last_error_ = ::GetLastError();
+            return false;
+        }
+        hwnd_ = hwnd;
+        timer_id_ = timer_id;
+        active_ = true;
+        last_error_ = NO_ERROR;
+        return true;
+    }
+
+    void Stop() noexcept {
+        if (active_ && hwnd_ != nullptr && ::IsWindow(hwnd_) != FALSE) {
+            (void)::KillTimer(hwnd_, timer_id_);
+        }
+        active_ = false;
+        hwnd_ = nullptr;
+        timer_id_ = 0;
+    }
+
+    [[nodiscard]] bool IsActive() const noexcept {
+        return active_;
+    }
+
+    [[nodiscard]] DWORD LastError() const noexcept {
+        return last_error_;
+    }
+
+private:
+    HWND hwnd_ = nullptr;
+    UINT_PTR timer_id_ = 0;
+    bool active_ = false;
+    DWORD last_error_ = NO_ERROR;
+};
+
+} // namespace clipshield::daemon
