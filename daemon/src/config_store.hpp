@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace clipshield::daemon {
@@ -14,6 +15,7 @@ namespace clipshield::daemon {
 inline constexpr std::uint32_t kConfigSchemaVersion = 1;
 inline constexpr std::size_t kMaxConfigFileBytes = 256ULL * 1024ULL;
 inline constexpr std::size_t kMaxExcludedApps = 128;
+inline constexpr int kMaxJsonDepth = 16;
 
 inline constexpr std::uint32_t kDefaultClearAfterSeconds = 45;
 inline constexpr std::uint32_t kMaxClearAfterSeconds = 86400;
@@ -43,6 +45,52 @@ enum class ConfigLoadStatus {
     InvalidOrCorrupt
 };
 
+/** Appends a JSON-escaped, double-quoted string to out. */
+void AppendEscapedJsonString(std::string_view s, std::string& out);
+
+/**
+ * Bounded recursive-descent JSON lexer shared by config persistence and the UI bridge.
+ * Enforces kMaxJsonDepth (16) and rejects control characters or null codepoints.
+ */
+class StrictJsonCursor {
+public:
+    explicit StrictJsonCursor(std::string_view src) noexcept
+        : src_(src) {}
+
+    void SkipWhitespace() noexcept;
+    [[nodiscard]] bool AtEnd() const noexcept;
+    [[nodiscard]] bool Peek(char expected) const noexcept;
+    [[nodiscard]] bool Consume(char expected) noexcept;
+    [[nodiscard]] bool EnterDepth(std::string& out_error) noexcept;
+    void LeaveDepth() noexcept;
+
+    [[nodiscard]] bool ParseString(std::string& out);
+    [[nodiscard]] bool ParseBool(bool& out) noexcept;
+    [[nodiscard]] bool ParseUint32Bounded(std::uint32_t max_val, std::uint32_t& out) noexcept;
+    [[nodiscard]] bool SkipUnknownValue(std::string& out_error);
+
+private:
+    std::string_view src_;
+    std::size_t pos_ = 0;
+    int depth_ = 0;
+};
+
+/**
+ * Parses and validates a JSON object representing DaemonConfig (bounds, CustomRule,
+ * allowlist_literals 6..512, normalized excluded_apps). Never mutates out_config on failure.
+ */
+[[nodiscard]] bool ParseDaemonConfigObject(
+    StrictJsonCursor& cursor,
+    bool require_schema_version,
+    DaemonConfig& out_config,
+    std::string& out_error);
+
+/** Appends a formatted JSON object representation of config to out. */
+void AppendDaemonConfigJson(const DaemonConfig& config, std::string& out);
+
+/** Converts a Windows std::filesystem::path safely to UTF-8. */
+[[nodiscard]] std::string WidePathToUtf8(const std::filesystem::path& path);
+
 /** Parses daemon CLI arguments strictly; rejects invalid or overflowing values. */
 [[nodiscard]] bool ParseDaemonArgs(
     int argc,
@@ -54,9 +102,12 @@ enum class ConfigLoadStatus {
 void ApplyCliOverrides(const CliOverrides& overrides, DaemonConfig& config) noexcept;
 
 /**
- * Resolves %LOCALAPPDATA%\ClipShield\config.json via SHGetKnownFolderPath(FOLDERID_LocalAppData)
+ * Resolves %LOCALAPPDATA%\ClipShield via SHGetKnownFolderPath(FOLDERID_LocalAppData)
  * with fallback to LOCALAPPDATA environment variable.
  */
+[[nodiscard]] std::optional<std::filesystem::path> GetClipShieldDataDir();
+
+/** Resolves %LOCALAPPDATA%\ClipShield\config.json via GetClipShieldDataDir(). */
 [[nodiscard]] std::optional<std::filesystem::path> GetDefaultConfigPath();
 
 /**

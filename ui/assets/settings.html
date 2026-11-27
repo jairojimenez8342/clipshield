@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
+  <title>ClipShield Settings</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #181a1f;
+      --surface: #20232a;
+      --surface-2: #272b34;
+      --border: #333844;
+      --text: #eef1f6;
+      --muted: #9aa3b2;
+      --accent: #4cc2ff;
+      --accent-hover: #6ad0ff;
+      --ok: #3fb950;
+      --warn: #d29922;
+      --danger: #f85149;
+      --radius: 8px;
+      --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 14px;
+      line-height: 1.45;
+      user-select: none;
+    }
+    .app {
+      display: grid;
+      grid-template-columns: 220px 1fr;
+      height: 100vh;
+    }
+    .sidebar {
+      background: #14161a;
+      border-right: 1px solid var(--border);
+      padding: 18px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 8px;
+    }
+    .brand-title {
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+    }
+    .brand-sub {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .nav {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .nav-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      text-align: left;
+      padding: 9px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13.5px;
+      font-weight: 500;
+    }
+    .nav-btn:hover {
+      background: var(--surface);
+      color: var(--text);
+    }
+    .nav-btn.active {
+      background: var(--surface-2);
+      border-color: var(--border);
+      color: var(--accent);
+    }
+    .sidebar-foot {
+      margin-top: auto;
+      padding: 10px 8px 4px;
+      border-top: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .offline-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(63, 185, 80, 0.14);
+      color: var(--ok);
+      font-size: 11px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .banner {
+      display: none;
+      margin: 14px 22px 0;
+      padding: 10px 14px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      user-select: text;
+    }
+    .banner.visible { display: block; }
+    .banner.ok {
+      background: rgba(63, 185, 80, 0.12);
+      border-color: rgba(63, 185, 80, 0.4);
+      color: #8ee59b;
+    }
+    .banner.err {
+      background: rgba(248, 81, 73, 0.12);
+      border-color: rgba(248, 81, 73, 0.45);
+      color: #ffa198;
+    }
+    .content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px 28px;
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    h1 {
+      margin: 0 0 4px;
+      font-size: 20px;
+      font-weight: 600;
+    }
+    .subtitle {
+      margin: 0 0 18px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .grid-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      margin-bottom: 14px;
+    }
+    .kpi-label {
+      color: var(--muted);
+      font-size: 12px;
+      margin-bottom: 6px;
+    }
+    .kpi-val {
+      font-size: 18px;
+      font-weight: 600;
+    }
+    .kpi-val.ok { color: var(--ok); }
+    .kpi-val.warn { color: var(--warn); }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    .row-between {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .mono {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 12.5px;
+      user-select: text;
+      word-break: break-all;
+    }
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+    input[type="text"],
+    input[type="number"],
+    input[type="password"],
+    select {
+      background: #13151a;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      padding: 8px 10px;
+      font-size: 13.5px;
+      font-family: inherit;
+    }
+    input:focus, select:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .btn:hover { background: #313642; }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #0b1117;
+      font-weight: 600;
+    }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .btn.danger {
+      border-color: rgba(248, 81, 73, 0.45);
+      color: #ff9c94;
+    }
+    .btn.danger:hover {
+      background: rgba(248, 81, 73, 0.16);
+    }
+    .btn.small {
+      padding: 4px 10px;
+      font-size: 12px;
+    }
+    .list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .list-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: #15171c;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+    .item-meta {
+      color: var(--muted);
+      font-size: 12px;
+      margin-top: 2px;
+    }
+    .warn-box {
+      background: rgba(210, 153, 34, 0.12);
+      border: 1px solid rgba(210, 153, 34, 0.4);
+      color: #f0c674;
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+      margin-bottom: 12px;
+    }
+    .info-box {
+      background: rgba(76, 194, 255, 0.08);
+      border: 1px solid rgba(76, 194, 255, 0.3);
+      color: #b5e4ff;
+      border-radius: 6px;
+      padding: 9px 12px;
+      font-size: 12.5px;
+      margin-bottom: 12px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+    .badge.on {
+      background: rgba(63, 185, 80, 0.18);
+      color: var(--ok);
+    }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 6px 0 14px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M12 2L4 5.5V11.5C4 16.8 7.4 21.5 12 23C16.6 21.5 20 16.8 20 11.5V5.5L12 2Z" stroke="#4cc2ff" stroke-width="1.8" fill="rgba(76,194,255,0.14)"/>
+          <path d="M9.2 12.2L11.2 14.2L15.2 9.8" stroke="#3fb950" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div>
+          <div class="brand-title">ClipShield</div>
+          <div class="brand-sub">Clipboard Guard</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button type="button" class="nav-btn active" data-tab="overview">Overview</button>
+        <button type="button" class="nav-btn" data-tab="general">General &amp; Timers</button>
+        <button type="button" class="nav-btn" data-tab="rules">Custom Rules</button>
+        <button type="button" class="nav-btn" data-tab="exclusions">Exclusions &amp; Allowlist</button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="offline-pill">100% OFFLINE</div>
+        <div>Zero network access. Settings UI unloads from RAM when closed.</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div id="banner" class="banner" role="status"></div>
+
+      <div class="content">
+        <section id="tab-overview" class="panel active">
+          <h1>Daemon Overview</h1>
+          <p class="subtitle">Live session metadata (never stores or displays secret values).</p>
+
+          <div class="grid-cards">
+            <div class="card">
+              <div class="kpi-label">Protection Status</div>
+              <div id="kpi-status" class="kpi-val ok">Active</div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">Protected Clipboard</div>
+              <div id="kpi-protected" class="kpi-val">Idle</div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">RAM Restore Vault</div>
+              <div id="kpi-vault" class="kpi-val">0 entries</div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">Session Detections</div>
+              <div id="kpi-blocked" class="kpi-val">0</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="kpi-label">Quick Actions</div>
+            <div class="row">
+              <button type="button" id="btn-toggle-pause" class="btn primary">Pause Protection</button>
+              <button type="button" id="btn-clear-clipboard" class="btn danger">Clear Clipboard Now</button>
+              <button type="button" id="btn-clear-vault" class="btn">Clear Restore Vault</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="kpi-label">Active Configuration File</div>
+            <div id="cfg-path" class="mono">Loading...</div>
+          </div>
+        </section>
+
+        <section id="tab-general" class="panel">
+          <h1>General &amp; Timers</h1>
+          <p class="subtitle">Changes persist atomically to disk and hot-reload immediately.</p>
+
+          <div class="card">
+            <div class="form-grid">
+              <label class="field">
+                Auto-clear protected clipboard (seconds, 0 disables)
+                <input id="inp-clear-sec" type="number" min="0" max="86400" step="1">
+              </label>
+              <label class="field">
+                RAM restore vault expiration (seconds, 0 disables)
+                <input id="inp-vault-sec" type="number" min="0" max="86400" step="1">
+              </label>
+            </div>
+
+            <label class="checkbox-row">
+              <input id="inp-notifications" type="checkbox">
+              <span>Enable Windows system tray balloon notifications</span>
+            </label>
+
+            <button type="button" id="btn-save-general" class="btn primary">Save &amp; Apply</button>
+          </div>
+        </section>
+
+        <section id="tab-rules" class="panel">
+          <h1>Custom Detection Rules</h1>
+          <p class="subtitle">Deterministic prefix + charset matching (no regex backtracking).</p>
+
+          <div class="card">
+            <div class="form-grid">
+              <label class="field">
+                Rule Name
+                <input id="rule-name" type="text" maxlength="64" placeholder="e.g. Internal Token">
+              </label>
+              <label class="field">
+                Prefix (min 3 chars, no spaces)
+                <input id="rule-prefix" type="text" maxlength="64" placeholder="e.g. acme_sec_">
+              </label>
+              <label class="field">
+                Charset
+                <select id="rule-charset">
+                  <option value="Alnum">Alnum</option>
+                  <option value="Hex">Hex</option>
+                  <option value="Base64Url">Base64Url</option>
+                  <option value="PrintableNoSpace">PrintableNoSpace</option>
+                </select>
+              </label>
+              <label class="field">
+                Min Suffix Length
+                <input id="rule-min" type="number" min="1" max="256" value="8">
+              </label>
+              <label class="field">
+                Max Suffix Length
+                <input id="rule-max" type="number" min="1" max="256" value="64">
+              </label>
+            </div>
+            <div class="row">
+              <button type="button" id="btn-add-rule" class="btn">Add Rule to Draft</button>
+              <button type="button" id="btn-save-rules" class="btn primary">Save &amp; Apply All</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="kpi-label">Configured Rules (<span id="rules-count">0</span> / 64)</div>
+            <div id="rules-list" class="list"></div>
+          </div>
+        </section>
+
+        <section id="tab-exclusions" class="panel">
+          <h1>Exclusions &amp; Allowlist</h1>
+          <p class="subtitle">Skip trusted local password managers or exempt non-sensitive dummy strings.</p>
+
+          <div class="card">
+            <div class="kpi-label">Excluded Source Applications (<span id="apps-count">0</span> / 128)</div>
+            <div class="info-box">
+              Normalized automatically to lowercase executable names (e.g. keepassxc.exe). Fail-safe: elevated UAC windows cannot be queried and stay protected.
+            </div>
+            <div class="row" style="margin-bottom: 12px;">
+              <input id="inp-app" type="text" maxlength="260" placeholder="e.g. KeePassXC.exe" style="flex:1; min-width:200px;">
+              <button type="button" id="btn-add-app" class="btn">Add App</button>
+              <button type="button" id="btn-save-apps" class="btn primary">Save &amp; Apply</button>
+            </div>
+            <div id="apps-list" class="list"></div>
+          </div>
+
+          <div class="card">
+            <div class="kpi-label">Allowlist Literals (<span id="allow-count">0</span> / 128)</div>
+            <div class="warn-box">
+              Security notice: exact matches (6 to 512 chars) inside this list bypass clipboard hiding and placeholder masking. Avoid adding real credentials here.
+            </div>
+            <div class="row" style="margin-bottom: 12px;">
+              <input id="inp-allow" type="password" maxlength="512" placeholder="Dummy string or safe sample URL (6..512 chars)" style="flex:1; min-width:220px;">
+              <button type="button" id="btn-toggle-allow-input" class="btn">Show</button>
+              <button type="button" id="btn-add-allow" class="btn">Add Literal</button>
+              <button type="button" id="btn-save-allow" class="btn primary">Save &amp; Apply</button>
+            </div>
+            <div id="allow-list" class="list"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      let draftConfig = {
+        clear_after_seconds: 45,
+        vault_timeout_seconds: 300,
+        notifications_enabled: true,
+        excluded_apps: [],
+        allowlist_literals: [],
+        custom_rules: []
+      };
+      let revealedAllow = new Set();
+
+      const bannerEl = document.getElementById("banner");
+      const kpiStatusEl = document.getElementById("kpi-status");
+      const kpiProtectedEl = document.getElementById("kpi-protected");
+      const kpiVaultEl = document.getElementById("kpi-vault");
+      const kpiBlockedEl = document.getElementById("kpi-blocked");
+      const cfgPathEl = document.getElementById("cfg-path");
+      const btnPauseEl = document.getElementById("btn-toggle-pause");
+
+      const inpClearSec = document.getElementById("inp-clear-sec");
+      const inpVaultSec = document.getElementById("inp-vault-sec");
+      const inpNotif = document.getElementById("inp-notifications");
+
+      const rulesListEl = document.getElementById("rules-list");
+      const rulesCountEl = document.getElementById("rules-count");
+      const appsListEl = document.getElementById("apps-list");
+      const appsCountEl = document.getElementById("apps-count");
+      const allowListEl = document.getElementById("allow-list");
+      const allowCountEl = document.getElementById("allow-count");
+
+      function showBanner(ok, text) {
+        if (!text) {
+          bannerEl.className = "banner";
+          bannerEl.textContent = "";
+          return;
+        }
+        bannerEl.className = ok ? "banner visible ok" : "banner visible err";
+        bannerEl.textContent = text;
+      }
+
+      function sendToHost(payload) {
+        if (window.chrome && window.chrome.webview) {
+          window.chrome.webview.postMessage(payload);
+        }
+      }
+
+      function renderLiveStatus(state) {
+        if (state.paused) {
+          kpiStatusEl.textContent = "Paused";
+          kpiStatusEl.className = "kpi-val warn";
+          btnPauseEl.textContent = "Resume Protection";
+        } else {
+          kpiStatusEl.textContent = "Active";
+          kpiStatusEl.className = "kpi-val ok";
+          btnPauseEl.textContent = "Pause Protection";
+        }
+
+        kpiProtectedEl.textContent = state.has_active_protection ? "Protected (Win+V hidden)" : "Idle";
+        const vc = Number(state.vault_entry_count || 0);
+        kpiVaultEl.textContent = vc === 1 ? "1 entry" : vc + " entries";
+        kpiBlockedEl.textContent = String(state.blocked_events_count || 0);
+        cfgPathEl.textContent = state.config_path || "(default local AppData unavailable)";
+      }
+
+      function syncDraftToInputs() {
+        inpClearSec.value = String(draftConfig.clear_after_seconds);
+        inpVaultSec.value = String(draftConfig.vault_timeout_seconds);
+        inpNotif.checked = Boolean(draftConfig.notifications_enabled);
+        renderRulesList();
+        renderAppsList();
+        renderAllowList();
+      }
+
+      function createEmptyPlaceholder(text) {
+        const div = document.createElement("div");
+        div.className = "item-meta";
+        div.textContent = text;
+        return div;
+      }
+
+      function renderRulesList() {
+        rulesCountEl.textContent = String(draftConfig.custom_rules.length);
+        if (draftConfig.custom_rules.length === 0) {
+          rulesListEl.replaceChildren(createEmptyPlaceholder("No custom rules configured."));
+          return;
+        }
+        const nodes = draftConfig.custom_rules.map(function (rule, idx) {
+          const item = document.createElement("div");
+          item.className = "list-item";
+
+          const left = document.createElement("div");
+          const title = document.createElement("div");
+          const nameSpan = document.createElement("strong");
+          nameSpan.textContent = rule.name + " ";
+          const badge = document.createElement("span");
+          badge.className = rule.enabled ? "badge on" : "badge";
+          badge.textContent = rule.enabled ? "Enabled" : "Disabled";
+          title.appendChild(nameSpan);
+          title.appendChild(badge);
+
+          const meta = document.createElement("div");
+          meta.className = "item-meta mono";
+          meta.textContent = "prefix=" + rule.prefix + " | charset=" + rule.charset +
+            " | len=" + rule.min_length + ".." + rule.max_length;
+
+          left.appendChild(title);
+          left.appendChild(meta);
+
+          const actions = document.createElement("div");
+          actions.className = "row";
+
+          const toggleBtn = document.createElement("button");
+          toggleBtn.type = "button";
+          toggleBtn.className = "btn small";
+          toggleBtn.textContent = rule.enabled ? "Disable" : "Enable";
+          toggleBtn.addEventListener("click", function () {
+            draftConfig.custom_rules[idx].enabled = !draftConfig.custom_rules[idx].enabled;
+            renderRulesList();
+          });
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "btn small danger";
+          delBtn.textContent = "Remove";
+          delBtn.addEventListener("click", function () {
+            draftConfig.custom_rules.splice(idx, 1);
+            renderRulesList();
+          });
+
+          actions.appendChild(toggleBtn);
+          actions.appendChild(delBtn);
+
+          item.appendChild(left);
+          item.appendChild(actions);
+          return item;
+        });
+        rulesListEl.replaceChildren.apply(rulesListEl, nodes);
+      }
+
+      function renderAppsList() {
+        appsCountEl.textContent = String(draftConfig.excluded_apps.length);
+        if (draftConfig.excluded_apps.length === 0) {
+          appsListEl.replaceChildren(createEmptyPlaceholder("No excluded applications configured."));
+          return;
+        }
+        const nodes = draftConfig.excluded_apps.map(function (app, idx) {
+          const item = document.createElement("div");
+          item.className = "list-item";
+
+          const name = document.createElement("span");
+          name.className = "mono";
+          name.textContent = app;
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "btn small danger";
+          delBtn.textContent = "Remove";
+          delBtn.addEventListener("click", function () {
+            draftConfig.excluded_apps.splice(idx, 1);
+            renderAppsList();
+          });
+
+          item.appendChild(name);
+          item.appendChild(delBtn);
+          return item;
+        });
+        appsListEl.replaceChildren.apply(appsListEl, nodes);
+      }
+
+      function maskLiteral(lit) {
+        const dots = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
+        const tail = lit.length > 4 ? lit.slice(-4) : "";
+        return dots + tail + " (len=" + lit.length + ")";
+      }
+
+      function renderAllowList() {
+        allowCountEl.textContent = String(draftConfig.allowlist_literals.length);
+        if (draftConfig.allowlist_literals.length === 0) {
+          allowListEl.replaceChildren(createEmptyPlaceholder("No allowlist literals configured."));
+          return;
+        }
+        const nodes = draftConfig.allowlist_literals.map(function (lit, idx) {
+          const item = document.createElement("div");
+          item.className = "list-item";
+
+          const text = document.createElement("span");
+          text.className = "mono";
+          const isRevealed = revealedAllow.has(idx);
+          text.textContent = isRevealed ? lit : maskLiteral(lit);
+
+          const actions = document.createElement("div");
+          actions.className = "row";
+
+          const revBtn = document.createElement("button");
+          revBtn.type = "button";
+          revBtn.className = "btn small";
+          revBtn.textContent = isRevealed ? "Hide" : "Reveal";
+          revBtn.addEventListener("click", function () {
+            if (revealedAllow.has(idx)) {
+              revealedAllow.delete(idx);
+            } else {
+              revealedAllow.add(idx);
+            }
+            renderAllowList();
+          });
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "btn small danger";
+          delBtn.textContent = "Remove";
+          delBtn.addEventListener("click", function () {
+            draftConfig.allowlist_literals.splice(idx, 1);
+            revealedAllow.clear();
+            renderAllowList();
+          });
+
+          actions.appendChild(revBtn);
+          actions.appendChild(delBtn);
+          item.appendChild(text);
+          item.appendChild(actions);
+          return item;
+        });
+        allowListEl.replaceChildren.apply(allowListEl, nodes);
+      }
+
+      function saveDraftConfig() {
+        const clearSec = Number.parseInt(inpClearSec.value, 10);
+        const vaultSec = Number.parseInt(inpVaultSec.value, 10);
+        if (!Number.isInteger(clearSec) || clearSec < 0 || clearSec > 86400) {
+          showBanner(false, "Auto-clear seconds must be an integer between 0 and 86400.");
+          return;
+        }
+        if (!Number.isInteger(vaultSec) || vaultSec < 0 || vaultSec > 86400) {
+          showBanner(false, "Vault timeout seconds must be an integer between 0 and 86400.");
+          return;
+        }
+        draftConfig.clear_after_seconds = clearSec;
+        draftConfig.vault_timeout_seconds = vaultSec;
+        draftConfig.notifications_enabled = Boolean(inpNotif.checked);
+
+        sendToHost({
+          type: "save_config",
+          config: draftConfig
+        });
+      }
+
+      document.querySelectorAll(".nav-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          document.querySelectorAll(".nav-btn").forEach(function (b) { b.classList.remove("active"); });
+          document.querySelectorAll(".panel").forEach(function (p) { p.classList.remove("active"); });
+          btn.classList.add("active");
+          document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+        });
+      });
+
+      btnPauseEl.addEventListener("click", function () { sendToHost({ type: "toggle_pause" }); });
+      document.getElementById("btn-clear-clipboard").addEventListener("click", function () {
+        sendToHost({ type: "clear_clipboard" });
+      });
+      document.getElementById("btn-clear-vault").addEventListener("click", function () {
+        sendToHost({ type: "clear_vault" });
+      });
+
+      document.getElementById("btn-save-general").addEventListener("click", saveDraftConfig);
+      document.getElementById("btn-save-rules").addEventListener("click", saveDraftConfig);
+      document.getElementById("btn-save-apps").addEventListener("click", saveDraftConfig);
+      document.getElementById("btn-save-allow").addEventListener("click", saveDraftConfig);
+
+      document.getElementById("btn-add-rule").addEventListener("click", function () {
+        if (draftConfig.custom_rules.length >= 64) {
+          showBanner(false, "Maximum custom rules limit (64) reached.");
+          return;
+        }
+        const name = document.getElementById("rule-name").value.trim();
+        const prefix = document.getElementById("rule-prefix").value;
+        const charset = document.getElementById("rule-charset").value;
+        const minLen = Number.parseInt(document.getElementById("rule-min").value, 10);
+        const maxLen = Number.parseInt(document.getElementById("rule-max").value, 10);
+        if (!name || prefix.length < 3 || !Number.isInteger(minLen) || !Number.isInteger(maxLen)) {
+          showBanner(false, "Enter a valid rule name, prefix (>= 3 chars), and min/max suffix length.");
+          return;
+        }
+        draftConfig.custom_rules.push({
+          name: name,
+          prefix: prefix,
+          min_length: minLen,
+          max_length: maxLen,
+          charset: charset,
+          enabled: true
+        });
+        document.getElementById("rule-name").value = "";
+        document.getElementById("rule-prefix").value = "";
+        showBanner(true, "Rule added to draft. Click Save & Apply All to persist.");
+        renderRulesList();
+      });
+
+      document.getElementById("btn-add-app").addEventListener("click", function () {
+        const raw = document.getElementById("inp-app").value.trim().toLowerCase();
+        if (!raw || raw.includes("\\") || raw.includes("/")) {
+          showBanner(false, "Enter a bare executable filename (e.g. keepassxc.exe) without path separators.");
+          return;
+        }
+        if (draftConfig.excluded_apps.length >= 128) {
+          showBanner(false, "Maximum excluded applications limit (128) reached.");
+          return;
+        }
+        if (!draftConfig.excluded_apps.includes(raw)) {
+          draftConfig.excluded_apps.push(raw);
+        }
+        document.getElementById("inp-app").value = "";
+        showBanner(true, "Application added to draft. Click Save & Apply to persist.");
+        renderAppsList();
+      });
+
+      const allowInputEl = document.getElementById("inp-allow");
+      const toggleAllowInputBtn = document.getElementById("btn-toggle-allow-input");
+      toggleAllowInputBtn.addEventListener("click", function () {
+        const masked = allowInputEl.type === "password";
+        allowInputEl.type = masked ? "text" : "password";
+        toggleAllowInputBtn.textContent = masked ? "Hide" : "Show";
+      });
+
+      document.getElementById("btn-add-allow").addEventListener("click", function () {
+        const lit = allowInputEl.value;
+        if (lit.length < 6 || lit.length > 512) {
+          showBanner(false, "Allowlist literal length must be between 6 and 512 characters.");
+          return;
+        }
+        if (draftConfig.allowlist_literals.length >= 128) {
+          showBanner(false, "Maximum allowlist literals limit (128) reached.");
+          return;
+        }
+        if (!draftConfig.allowlist_literals.includes(lit)) {
+          draftConfig.allowlist_literals.push(lit);
+        }
+        allowInputEl.value = "";
+        showBanner(true, "Allowlist literal added to draft. Click Save & Apply to persist.");
+        renderAllowList();
+      });
+
+      if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.addEventListener("message", function (event) {
+          const data = event.data;
+          if (!data || data.type !== "state") {
+            return;
+          }
+          renderLiveStatus(data);
+
+          if (data.error_message) {
+            showBanner(false, data.error_message);
+          } else if (data.action === "save_config" && data.save_ok) {
+            showBanner(true, "Configuration saved atomically and hot-reloaded.");
+          } else if (data.action === "clear_clipboard") {
+            showBanner(true, "Clipboard and RAM restore vault cleared.");
+          } else if (data.action === "clear_vault") {
+            showBanner(true, "RAM restore vault cleared.");
+          }
+
+          const shouldHydrateConfig = data.action === "" ||
+            data.action === "get_state" ||
+            (data.action === "save_config" && data.save_ok);
+          if (shouldHydrateConfig && data.config) {
+            draftConfig = {
+              clear_after_seconds: Number(data.config.clear_after_seconds || 0),
+              vault_timeout_seconds: Number(data.config.vault_timeout_seconds || 0),
+              notifications_enabled: Boolean(data.config.notifications_enabled),
+              excluded_apps: Array.isArray(data.config.excluded_apps) ? data.config.excluded_apps.slice() : [],
+              allowlist_literals: Array.isArray(data.config.allowlist_literals) ? data.config.allowlist_literals.slice() : [],
+              custom_rules: Array.isArray(data.config.custom_rules) ? data.config.custom_rules.map(function (r) {
+                return {
+                  name: String(r.name || ""),
+                  prefix: String(r.prefix || ""),
+                  min_length: Number(r.min_length || 8),
+                  max_length: Number(r.max_length || 128),
+                  charset: String(r.charset || "Alnum"),
+                  enabled: Boolean(r.enabled)
+                };
+              }) : []
+            };
+            revealedAllow.clear();
+            syncDraftToInputs();
+          }
+        });
+      }
+
+      sendToHost({ type: "get_state" });
+    })();
+  </script>
+</body>
+</html>

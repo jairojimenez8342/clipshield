@@ -1,6 +1,7 @@
 #include "clipboard_daemon.hpp"
 #include "config_store.hpp"
 #include "foreground_app.hpp"
+#include "ui_bridge.hpp"
 #include "clipshield/detector.hpp"
 
 #include <algorithm>
@@ -593,6 +594,268 @@ void TestConfigStoreAtomicAndValidation() {
                   "Invalid custom_rule charset rejected");
 }
 
+void TestUiBridgeAndOfflinePolicy() {
+    using namespace clipshield::daemon;
+    using namespace clipshield::ui;
+
+    // 1. URI offline gate: only initial non-redirected NavigateToString URI is permitted.
+    Expect(IsAllowedUiNavigationUri(L"about:blank", true),
+           "Initial about:blank is allowed");
+    Expect(IsAllowedUiNavigationUri(L"ABOUT:BLANK", true),
+           "Case-insensitive initial about:blank is allowed");
+    Expect(IsAllowedUiNavigationUri(L"data:text/html;charset=utf-8;base64,PGgxPk9LPC9oMT4=", true),
+           "Initial NavigateToString data:text/html;charset=utf-8;base64 URI is allowed");
+    Expect(!IsAllowedUiNavigationUri(L"data:text/html;charset=utf-8;base64,PGgxPk9LPC9oMT4=", false),
+           "Subsequent data:text/html navigation is blocked after initial load");
+    Expect(!IsAllowedUiNavigationUri(L"about:blank", false),
+           "Subsequent about:blank navigation is blocked after initial load");
+    Expect(!IsAllowedUiNavigationUri(L"https://example.com", true),
+           "HTTPS navigation is blocked even during initial load");
+    Expect(!IsAllowedUiNavigationUri(L"http://127.0.0.1:8080", true),
+           "HTTP localhost navigation is blocked");
+    Expect(!IsAllowedUiNavigationUri(L"file:///C:/Windows/win.ini", true),
+           "file:// navigation is blocked");
+    Expect(!IsAllowedUiNavigationUri(L"javascript:alert(1)", true),
+           "javascript: URI is blocked");
+    Expect(!IsAllowedUiNavigationUri(L"data:text/html,<h1>x</h1>", true),
+           "Raw non-base64 data:text/html navigation is blocked");
+    Expect(!IsAllowedUiNavigationUri(L"data:text/plain,evil", true),
+           "Non-HTML data: navigation is blocked");
+    Expect(!IsAllowedUiNavigationUri(L"edge://settings", true),
+           "edge:// navigation is blocked");
+    Expect(!IsAllowedUiNavigationUri(L"about:blank?q=1", true),
+           "about:blank with query string is blocked");
+
+    Expect(!IsRemoteNetworkUri(L"about:blank"), "about:blank is not flagged as remote URI");
+    Expect(IsRemoteNetworkUri(L"https://cdn.example.com/app.js"),
+           "WebResourceRequested flags https://");
+    Expect(IsRemoteNetworkUri(L"http://localhost:3000/api"),
+           "WebResourceRequested flags http://");
+    Expect(IsRemoteNetworkUri(L"ws://127.0.0.1:9000"), "WebResourceRequested flags ws://");
+    Expect(IsRemoteNetworkUri(L"wss://example.com/ws"), "WebResourceRequested flags wss://");
+    Expect(IsRemoteNetworkUri(L"file:///C:/secret.txt"), "WebResourceRequested flags file://");
+    Expect(IsRemoteNetworkUri(L""), "Empty URI is flagged fail-safe");
+
+    // 2. State JSON serialization with escape characters parses strictly back as valid JSON.
+    {
+        DaemonLiveSnapshot snap;
+        snap.paused = true;
+        snap.has_active_protection = true;
+        snap.vault_entry_count = 3;
+        snap.blocked_events_count = 11;
+        snap.config_path = "C:\\Users\\\"Admin\"\\AppData\\Local\\ClipShield\\config.json";
+
+        DaemonConfig cfg;
+        cfg.clear_after_seconds = 25;
+        cfg.detector_config.custom_rules.push_back(clipshield::CustomRule{
+            "Quote \"Rule\" \\ Test", "qtest_", 8, 32, clipshield::CustomCharset::Alnum, true});
+
+        const std::string json = BuildStatePayloadJson(
+            snap, cfg, UiActionResult{true, "get_state", ""});
+        Expect(json.find("\"vault_entry_count\": 3") != std::string::npos,
+               "State JSON embeds vault_entry_count");
+        Expect(json.find("\"blocked_events_count\": 11") != std::string::npos,
+               "State JSON embeds blocked_events_count");
+
+        StrictJsonCursor verify_cursor(json);
+        std::string skip_err;
+        Expect(verify_cursor.SkipUnknownValue(skip_err) &&
+                   (verify_cursor.SkipWhitespace(), verify_cursor.AtEnd()),
+               "Serialized UI state JSON with escaped quotes/backslashes is valid JSON");
+    }
+
+    // 3. ProcessUiMessage commands, atomic save + hot-reload, and adversarial traps.
+    struct TempDirGuard {
+        std::filesystem::path dir;
+        ~TempDirGuard() {
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    };
+    TempDirGuard guard{
+        std::filesystem::temp_directory_path() /
+        ("clipshield_test_ui_" + std::to_string(::GetCurrentProcessId()))};
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(guard.dir, ec);
+        Expect(!ec, "Created temporary UI bridge test directory");
+    }
+    const std::filesystem::path cfg_file = guard.dir / "config.json";
+
+    DaemonConfig live_cfg;
+    live_cfg.clear_after_seconds = 45;
+    live_cfg.vault_timeout_seconds = 300;
+    bool paused = false;
+    std::size_t vault_count = 2;
+    std::size_t blocked_count = 5;
+    int toggle_calls = 0;
+    int clear_clip_calls = 0;
+    int clear_vault_calls = 0;
+    int save_calls = 0;
+    bool force_disk_error = false;
+
+    UiHostCallbacks callbacks;
+    callbacks.get_snapshot = [&]() {
+        DaemonLiveSnapshot s;
+        s.paused = paused;
+        s.has_active_protection = !paused;
+        s.vault_entry_count = vault_count;
+        s.blocked_events_count = blocked_count;
+        s.config_path = WidePathToUtf8(cfg_file);
+        return s;
+    };
+    callbacks.get_config = [&]() -> const DaemonConfig& { return live_cfg; };
+    callbacks.toggle_pause = [&]() {
+        paused = !paused;
+        ++toggle_calls;
+    };
+    callbacks.clear_clipboard = [&]() {
+        vault_count = 0;
+        ++clear_clip_calls;
+    };
+    callbacks.clear_vault = [&]() {
+        vault_count = 0;
+        ++clear_vault_calls;
+    };
+    callbacks.apply_and_save_config = [&](const DaemonConfig& candidate, std::string& out_err) {
+        ++save_calls;
+        if (force_disk_error) {
+            out_err = "Simulated disk failure.";
+            return false;
+        }
+        if (!SaveConfigFileAtomic(cfg_file, candidate, out_err)) {
+            return false;
+        }
+        live_cfg = candidate;
+        return true;
+    };
+
+    {
+        const std::string res = ProcessUiMessage("{\"type\":\"get_state\"}", callbacks);
+        Expect(res.find("\"save_ok\": true") != std::string::npos &&
+                   res.find("\"action\": \"get_state\"") != std::string::npos,
+               "get_state returns live snapshot");
+    }
+    {
+        const std::string res = ProcessUiMessage("{\"type\":\"toggle_pause\"}", callbacks);
+        Expect(toggle_calls == 1 && paused &&
+                   res.find("\"paused\": true") != std::string::npos,
+               "toggle_pause updates live pause state");
+    }
+    {
+        const std::string res = ProcessUiMessage("{\"type\":\"clear_vault\"}", callbacks);
+        Expect(clear_vault_calls == 1 && vault_count == 0 &&
+                   res.find("\"vault_entry_count\": 0") != std::string::npos,
+               "clear_vault invokes host callback");
+    }
+    {
+        const std::string res = ProcessUiMessage("{\"type\":\"clear_clipboard\"}", callbacks);
+        Expect(clear_clip_calls == 1 &&
+                   res.find("\"action\": \"clear_clipboard\"") != std::string::npos,
+               "clear_clipboard invokes host callback");
+    }
+
+    // Valid save_config with custom rule, excluded app normalization, and atomic write.
+    {
+        const std::string cmd =
+            "{\"type\":\"save_config\",\"config\":{"
+            "\"clear_after_seconds\":15,"
+            "\"vault_timeout_seconds\":90,"
+            "\"notifications_enabled\":false,"
+            "\"excluded_apps\":[\"KeePassXC.exe\"],"
+            "\"allowlist_literals\":[\"https://docs.example.com/public-sample\"],"
+            "\"custom_rules\":[{\"name\":\"Corp\",\"prefix\":\"corp_\",\"min_length\":8,"
+            "\"max_length\":32,\"charset\":\"Hex\",\"enabled\":true}]}}";
+        const std::string res = ProcessUiMessage(cmd, callbacks);
+        Expect(save_calls == 1 && res.find("\"save_ok\": true") != std::string::npos,
+               "Valid save_config persists atomically and succeeds");
+        Expect(live_cfg.clear_after_seconds == 15 &&
+                   live_cfg.vault_timeout_seconds == 90 &&
+                   !live_cfg.notifications_enabled &&
+                   live_cfg.excluded_apps.size() == 1 &&
+                   live_cfg.excluded_apps[0] == "keepassxc.exe" &&
+                   live_cfg.detector_config.custom_rules.size() == 1,
+               "Hot-reload updates live DaemonConfig cleanly");
+    }
+
+    // Trap 1: > 256 KB UI JSON message rejected without mutating live_cfg.
+    {
+        std::string huge = "{\"type\":\"save_config\",\"pad\":\"";
+        huge.append(kMaxConfigFileBytes + 128, 'X');
+        huge.append("\"}");
+        const std::string res = ProcessUiMessage(huge, callbacks);
+        Expect(res.find("\"save_ok\": false") != std::string::npos &&
+                   res.find("256 KB") != std::string::npos &&
+                   save_calls == 1 &&
+                   live_cfg.clear_after_seconds == 15,
+               "Oversized UI message (> 256 KB) rejected without mutating live config");
+    }
+
+    // Trap 2: Unknown command rejected cleanly.
+    {
+        const std::string res = ProcessUiMessage("{\"type\":\"exec_shell\"}", callbacks);
+        Expect(res.find("\"save_ok\": false") != std::string::npos &&
+                   save_calls == 1 &&
+                   live_cfg.clear_after_seconds == 15,
+               "Unknown UI command rejected without side effects");
+    }
+
+    // Trap 3: Malformed / trailing / deep JSON rejected cleanly.
+    {
+        const std::string res_trailing =
+            ProcessUiMessage("{\"type\":\"get_state\"} extra", callbacks);
+        Expect(res_trailing.find("\"save_ok\": false") != std::string::npos,
+               "UI message with trailing characters rejected");
+
+        std::string deep = "{\"type\":\"save_config\",\"extra\":";
+        deep.append(24, '[');
+        deep.append(24, ']');
+        deep.push_back('}');
+        const std::string res_deep = ProcessUiMessage(deep, callbacks);
+        Expect(res_deep.find("\"save_ok\": false") != std::string::npos,
+               "Deep nested UI JSON > 16 rejected");
+    }
+
+    // Trap 4: Invalid rule / timer / allowlist / excluded app rejected without mutating live_cfg.
+    {
+        const int before_saves = save_calls;
+        const std::string bad_rule =
+            "{\"type\":\"save_config\",\"config\":{\"custom_rules\":[{\"name\":\"Bad\","
+            "\"prefix\":\"ab\",\"min_length\":8,\"max_length\":16,\"charset\":\"Alnum\"}]}}";
+        const std::string bad_timer =
+            "{\"type\":\"save_config\",\"config\":{\"clear_after_seconds\":99999}}";
+        const std::string bad_allow =
+            "{\"type\":\"save_config\",\"config\":{\"allowlist_literals\":[\"short\"]}}";
+        const std::string bad_app =
+            "{\"type\":\"save_config\",\"config\":{\"excluded_apps\":[\"C:\\\\bad.exe\"]}}";
+
+        Expect(ProcessUiMessage(bad_rule, callbacks).find("\"save_ok\": false") != std::string::npos,
+               "Invalid CustomRule prefix in UI message rejected");
+        Expect(ProcessUiMessage(bad_timer, callbacks).find("\"save_ok\": false") != std::string::npos,
+               "Out-of-range clear_after_seconds in UI message rejected");
+        Expect(ProcessUiMessage(bad_allow, callbacks).find("\"save_ok\": false") != std::string::npos,
+               "Allowlist entry < 6 chars in UI message rejected");
+        Expect(ProcessUiMessage(bad_app, callbacks).find("\"save_ok\": false") != std::string::npos,
+               "Excluded app with path separator in UI message rejected");
+        Expect(save_calls == before_saves &&
+                   live_cfg.clear_after_seconds == 15 &&
+                   live_cfg.detector_config.custom_rules.size() == 1,
+               "Rejected UI saves leave live DaemonConfig completely unmutated");
+    }
+
+    // Trap 5: Host disk failure leaves live DaemonConfig unmutated.
+    {
+        force_disk_error = true;
+        const std::string valid_cmd =
+            "{\"type\":\"save_config\",\"config\":{\"clear_after_seconds\":60}}";
+        const std::string res = ProcessUiMessage(valid_cmd, callbacks);
+        Expect(res.find("\"save_ok\": false") != std::string::npos &&
+                   res.find("Simulated disk failure") != std::string::npos &&
+                   live_cfg.clear_after_seconds == 15,
+               "Failed atomic persistence preserves prior live DaemonConfig");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -606,6 +869,7 @@ int main() {
     TestParseDaemonArgsValidation();
     TestForegroundProcessAndExclusions();
     TestConfigStoreAtomicAndValidation();
+    TestUiBridgeAndOfflinePolicy();
 
     if (g_failures == 0) {
         std::cout << "All ClipShield daemon unit tests passed.\n";

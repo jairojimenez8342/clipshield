@@ -61,6 +61,6 @@ int main(int argc, char* argv[]) {
 
     clipshield::daemon::ApplyCliOverrides(overrides, config);
 
-    clipshield::daemon::ClipboardDaemon daemon(std::move(config));
+    clipshield::daemon::ClipboardDaemon daemon(std::move(config), cfg_path);
     return daemon.Run();
 }

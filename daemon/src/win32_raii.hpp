@@ -626,4 +626,37 @@ private:
     PWSTR ptr_ = nullptr;
 };
 
+/**
+ * RAII STA COM apartment initializer for the main Win32 UI/daemon thread.
+ * Must be destroyed strictly after all COM/WebView2 objects are closed and released.
+ */
+class ComInitGuard {
+public:
+    explicit ComInitGuard(DWORD coinit = COINIT_APARTMENTTHREADED) noexcept {
+        hr_ = ::CoInitializeEx(nullptr, coinit);
+        should_uninit_ = (hr_ == S_OK || hr_ == S_FALSE);
+    }
+
+    ~ComInitGuard() noexcept {
+        if (should_uninit_) {
+            ::CoUninitialize();
+        }
+    }
+
+    ComInitGuard(const ComInitGuard&) = delete;
+    ComInitGuard& operator=(const ComInitGuard&) = delete;
+
+    [[nodiscard]] bool Succeeded() const noexcept {
+        return SUCCEEDED(hr_);
+    }
+
+    [[nodiscard]] HRESULT Result() const noexcept {
+        return hr_;
+    }
+
+private:
+    HRESULT hr_ = E_FAIL;
+    bool should_uninit_ = false;
+};
+
 } // namespace clipshield::daemon

@@ -26,6 +26,7 @@ constexpr int kHotkeyRestoreId = 1002;
 constexpr UINT kTrayIconUid = 1;
 constexpr UINT kTrayCallbackMsg = WM_APP + 1;
 
+constexpr UINT kMenuCmdOpenSettings = 2000;
 constexpr UINT kMenuCmdTogglePause = 2001;
 constexpr UINT kMenuCmdRestore = 2002;
 constexpr UINT kMenuCmdClearVault = 2003;
@@ -297,10 +298,21 @@ bool Utf8ToUtf16(std::string_view utf8, std::wstring& out_utf16) {
     return true;
 }
 
-ClipboardDaemon::ClipboardDaemon(DaemonConfig config)
-    : config_(std::move(config)) {}
+ClipboardDaemon::ClipboardDaemon(
+    DaemonConfig config,
+    std::optional<std::filesystem::path> config_path)
+    : config_(std::move(config)),
+      config_path_(std::move(config_path)) {
+    if (!config_path_.has_value()) {
+        config_path_ = GetDefaultConfigPath();
+    }
+}
 
 ClipboardDaemon::~ClipboardDaemon() noexcept {
+    if (settings_window_) {
+        settings_window_->CloseAndDestroy();
+        settings_window_.reset();
+    }
     g_daemon_hwnd.store(nullptr, std::memory_order_release);
     paste_dispatch_timer_.Stop();
     vault_timer_.Stop();
@@ -316,6 +328,22 @@ ClipboardDaemon::~ClipboardDaemon() noexcept {
 }
 
 int ClipboardDaemon::Run() {
+    ComInitGuard com_init(COINIT_APARTMENTTHREADED);
+    if (!com_init.Succeeded()) {
+        LogMetadata("CoInitializeEx(STA) warning hr=" + std::to_string(static_cast<long>(com_init.Result())));
+    }
+
+    // Guarantees SettingsWindow COM/WebView2 objects tear down strictly BEFORE CoUninitialize().
+    struct SettingsShutdownGuard {
+        std::unique_ptr<clipshield::ui::SettingsWindow>& window_ref;
+        ~SettingsShutdownGuard() noexcept {
+            if (window_ref) {
+                window_ref->CloseAndDestroy();
+                window_ref.reset();
+            }
+        }
+    } settings_shutdown{settings_window_};
+
     fmt_history_ = ::RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
     if (fmt_history_ == 0) {
         std::cerr << "[ClipShield Daemon] RegisterClipboardFormatW(CanIncludeInClipboardHistory) failed: "
@@ -505,6 +533,7 @@ void ClipboardDaemon::HandleClipboardUpdate() {
         clear_timer_.Stop();
         policy_.OnCleanClipboard();
         LogMetadata("Skipped clipboard from excluded process: " + *source_app);
+        PushLiveStateToUi();
         return;
     }
 
@@ -514,6 +543,7 @@ void ClipboardDaemon::HandleClipboardUpdate() {
     if (::IsClipboardFormatAvailable(CF_UNICODETEXT) == FALSE) {
         policy_.OnCleanClipboard();
         LogMetadata("Clipboard seq=" + std::to_string(current_seq) + " ignored (non-Unicode format)");
+        PushLiveStateToUi();
         return;
     }
 
@@ -581,6 +611,7 @@ void ClipboardDaemon::HandleClipboardUpdate() {
     if (scan_res.skipped_too_large || scan_res.findings.empty()) {
         policy_.OnCleanClipboard();
         clear_timer_.Stop();
+        PushLiveStateToUi();
         return;
     }
 
@@ -599,9 +630,11 @@ void ClipboardDaemon::HandleClipboardUpdate() {
 
     if (already_suppressed) {
         policy_.OnExternalProtectedObserved(observed_seq);
+        ++blocked_events_count_;
         LogMetadata("Already protected via Win+V/Cloud flags; skipping re-write seq=" +
                     std::to_string(observed_seq));
         ArmAutoClearTimer();
+        PushLiveStateToUi();
         return;
     }
 
@@ -609,12 +642,15 @@ void ClipboardDaemon::HandleClipboardUpdate() {
     if (!WriteSuppressedClipboard(wtext, observed_seq, protected_seq)) {
         policy_.OnCleanClipboard();
         clear_timer_.Stop();
+        PushLiveStateToUi();
         return;
     }
 
     policy_.OnProtectedWrite(protected_seq);
+    ++blocked_events_count_;
     LogMetadata("Applied Win+V/Cloud suppression protected_seq=" + std::to_string(protected_seq));
     ArmAutoClearTimer();
+    PushLiveStateToUi();
 
     const std::wstring msg =
         L"Protected " + std::to_wstring(scan_res.findings.size()) +
@@ -631,6 +667,7 @@ void ClipboardDaemon::HandleAutoClearTimer() {
 
     if (ClearClipboardIfSequenceMatches(current_seq)) {
         LogMetadata("Auto-clear wiped protected clipboard");
+        PushLiveStateToUi();
     }
 }
 
@@ -639,6 +676,7 @@ void ClipboardDaemon::HandleVaultExpireTimer() {
     if (!restore_vault_.Empty()) {
         restore_vault_.Clear();
         LogMetadata("Restore vault expired and scrubbed from RAM");
+        PushLiveStateToUi();
     }
 }
 
@@ -685,6 +723,7 @@ void ClipboardDaemon::HandleSessionChange(WPARAM session_event) {
         clear_timer_.Stop();
         policy_.ResetSecrets();
     }
+    PushLiveStateToUi();
 }
 
 void ClipboardDaemon::HandleHotKey(int hotkey_id) {
@@ -698,10 +737,16 @@ void ClipboardDaemon::HandleHotKey(int hotkey_id) {
 void ClipboardDaemon::HandleTrayCallback(LPARAM lparam) {
     if (lparam == WM_RBUTTONUP) {
         ShowTrayContextMenu();
+    } else if (lparam == WM_LBUTTONDBLCLK) {
+        OpenSettingsWindow();
     }
 }
 
 void ClipboardDaemon::HandleDestroy() noexcept {
+    if (settings_window_) {
+        settings_window_->CloseAndDestroy();
+        settings_window_.reset();
+    }
     g_daemon_hwnd.store(nullptr, std::memory_order_release);
     pending_paste_ = false;
     paste_dispatch_timer_.Stop();
@@ -799,7 +844,9 @@ void ClipboardDaemon::HandleSanitizeAndPaste() {
     san_res.ClearSecrets();
 
     policy_.OnSanitizedWrite(sanitized_seq);
+    ++blocked_events_count_;
     ArmVaultExpireTimer();
+    PushLiveStateToUi();
 
     LogMetadata("Ctrl+Alt+V: sanitized items=" + std::to_string(finding_count) +
                 " seq=" + std::to_string(sanitized_seq));
@@ -886,6 +933,7 @@ void ClipboardDaemon::HandleRestoreFromClipboard() {
 
     policy_.OnProtectedWrite(protected_seq);
     ArmAutoClearTimer();
+    PushLiveStateToUi();
     LogMetadata("Restored secrets to protected clipboard protected_seq=" + std::to_string(protected_seq));
 
     if (config_.clear_after_seconds > 0) {
@@ -911,6 +959,7 @@ void ClipboardDaemon::TogglePauseProtection() {
         NotifyInfo(L"ClipShield", L"Automatic clipboard protection resumed.");
         LogMetadata("Protection resumed by user");
     }
+    PushLiveStateToUi();
 }
 
 void ClipboardDaemon::ClearRestoreVault(bool notify_user) {
@@ -919,6 +968,7 @@ void ClipboardDaemon::ClearRestoreVault(bool notify_user) {
     LogMetadata("RAM restore vault cleared");
     if (notify_user) {
         NotifyInfo(L"ClipShield", L"RAM restore vault cleared.");
+        PushLiveStateToUi();
     }
 }
 
@@ -927,6 +977,7 @@ void ClipboardDaemon::ClearClipboardAndVaultNow() {
     ClearRestoreVault(false);
     ClearClipboardUnconditional();
     NotifyInfo(L"ClipShield", L"Clipboard and RAM restore vault cleared.");
+    PushLiveStateToUi();
 }
 
 void ClipboardDaemon::ShowTrayContextMenu() {
@@ -942,6 +993,9 @@ void ClipboardDaemon::ShowTrayContextMenu() {
         ? (MF_STRING | MF_GRAYED)
         : MF_STRING;
 
+    (void)::AppendMenuW(menu.Get(), MF_STRING, kMenuCmdOpenSettings, L"Settings...");
+    (void)::SetMenuDefaultItem(menu.Get(), kMenuCmdOpenSettings, FALSE);
+    (void)::AppendMenuW(menu.Get(), MF_SEPARATOR, 0, nullptr);
     (void)::AppendMenuW(menu.Get(), MF_STRING, kMenuCmdTogglePause, pause_label);
     (void)::AppendMenuW(menu.Get(), MF_SEPARATOR, 0, nullptr);
     (void)::AppendMenuW(menu.Get(), vault_flags, kMenuCmdRestore, L"Restore AI Response from Clipboard");
@@ -964,6 +1018,9 @@ void ClipboardDaemon::ShowTrayContextMenu() {
     (void)::PostMessageW(window_.Get(), WM_NULL, 0, 0);
 
     switch (cmd) {
+        case kMenuCmdOpenSettings:
+            OpenSettingsWindow();
+            break;
         case kMenuCmdTogglePause:
             TogglePauseProtection();
             break;
@@ -982,6 +1039,81 @@ void ClipboardDaemon::ShowTrayContextMenu() {
         default:
             break;
     }
+}
+
+void ClipboardDaemon::OpenSettingsWindow() {
+    if (!settings_window_) {
+        clipshield::ui::UiHostCallbacks callbacks;
+        callbacks.get_snapshot = [this]() { return BuildLiveSnapshot(); };
+        callbacks.get_config = [this]() -> const DaemonConfig& { return config_; };
+        callbacks.toggle_pause = [this]() { TogglePauseProtection(); };
+        callbacks.clear_clipboard = [this]() { ClearClipboardAndVaultNow(); };
+        callbacks.clear_vault = [this]() { ClearRestoreVault(true); };
+        callbacks.apply_and_save_config = [this](const DaemonConfig& candidate, std::string& err) {
+            return ApplyAndSaveConfigFromUi(candidate, err);
+        };
+        settings_window_ = std::make_unique<clipshield::ui::SettingsWindow>(std::move(callbacks));
+    }
+    settings_window_->OpenOrFocus();
+}
+
+clipshield::ui::DaemonLiveSnapshot ClipboardDaemon::BuildLiveSnapshot() const {
+    clipshield::ui::DaemonLiveSnapshot snap;
+    snap.paused = policy_.IsPaused();
+    snap.has_active_protection = policy_.HasActiveProtection();
+    snap.vault_entry_count = restore_vault_.Size();
+    snap.blocked_events_count = blocked_events_count_;
+    if (config_path_.has_value()) {
+        snap.config_path = WidePathToUtf8(*config_path_);
+    }
+    return snap;
+}
+
+void ClipboardDaemon::PushLiveStateToUi() {
+    if (settings_window_) {
+        settings_window_->PushStateIfOpen(BuildLiveSnapshot(), config_);
+    }
+}
+
+bool ClipboardDaemon::ApplyAndSaveConfigFromUi(
+    const DaemonConfig& candidate,
+    std::string& out_error) {
+    const std::optional<std::filesystem::path> target_path =
+        config_path_.has_value() ? config_path_ : GetDefaultConfigPath();
+    if (!target_path.has_value()) {
+        out_error = "LocalAppData directory unavailable; pass --config <path> on launch.";
+        return false;
+    }
+
+    DaemonConfig to_apply = candidate;
+    to_apply.verbose = config_.verbose;
+
+    if (!SaveConfigFileAtomic(*target_path, to_apply, out_error)) {
+        return false;
+    }
+
+    config_ = std::move(to_apply);
+    config_path_ = target_path;
+
+    if (config_.clear_after_seconds == 0) {
+        clear_timer_.Stop();
+    } else if (policy_.HasActiveProtection()) {
+        clear_timer_.Stop();
+        ArmAutoClearTimer();
+    }
+
+    vault_timer_.Stop();
+    if (config_.vault_timeout_seconds > 0 && !restore_vault_.Empty()) {
+        ArmVaultExpireTimer();
+    }
+
+    LogMetadata("Hot-reloaded config from Settings UI (custom_rules=" +
+                std::to_string(config_.detector_config.custom_rules.size()) +
+                ", excluded_apps=" + std::to_string(config_.excluded_apps.size()) +
+                ", allowlist=" + std::to_string(config_.detector_config.allowlist_literals.size()) +
+                ", clear_seconds=" + std::to_string(config_.clear_after_seconds) +
+                ", vault_seconds=" + std::to_string(config_.vault_timeout_seconds) + ")");
+    return true;
 }
 
 void ClipboardDaemon::StartPasteSequence() {

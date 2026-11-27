@@ -1,11 +1,14 @@
 #pragma once
 
 #include "config_store.hpp"
+#include "settings_window.hpp"
 #include "win32_raii.hpp"
 #include "clipshield/detector.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -55,12 +58,14 @@ private:
 
 /**
  * Native Windows 11 top-level hidden clipboard protector daemon with system tray,
- * global hotkeys (Ctrl+Alt+V / Ctrl+Alt+R), per-app exclusions, and RAM RestoreMap vault.
- * Zero networking dependencies; never logs clipboard payload or secret text.
+ * global hotkeys (Ctrl+Alt+V / Ctrl+Alt+R), per-app exclusions, lazy WebView2 Settings UI,
+ * and RAM RestoreMap vault. Zero networking dependencies; never logs secret values.
  */
 class ClipboardDaemon {
 public:
-    explicit ClipboardDaemon(DaemonConfig config);
+    explicit ClipboardDaemon(
+        DaemonConfig config,
+        std::optional<std::filesystem::path> config_path = std::nullopt);
     ~ClipboardDaemon() noexcept;
 
     ClipboardDaemon(const ClipboardDaemon&) = delete;
@@ -88,6 +93,13 @@ private:
     void ClearClipboardAndVaultNow();
     void ShowTrayContextMenu();
 
+    void OpenSettingsWindow();
+    [[nodiscard]] clipshield::ui::DaemonLiveSnapshot BuildLiveSnapshot() const;
+    void PushLiveStateToUi();
+    [[nodiscard]] bool ApplyAndSaveConfigFromUi(
+        const DaemonConfig& candidate,
+        std::string& out_error);
+
     void StartPasteSequence();
     void InjectCleanPasteInput(bool force_release_modifiers);
 
@@ -103,14 +115,16 @@ private:
     void LogMetadata(std::string_view message) const;
 
     DaemonConfig config_;
+    std::optional<std::filesystem::path> config_path_;
     DaemonPolicyState policy_;
     UINT fmt_history_ = 0;
     UINT fmt_cloud_ = 0;
     UINT msg_taskbar_created_ = 0;
     int paste_wait_ticks_ = 0;
     bool pending_paste_ = false;
+    std::size_t blocked_events_count_ = 0;
 
-    // Ordered for strict reverse destruction before HWND is destroyed.
+    // Ordered for strict reverse destruction before HWND / COM apartment shutdown.
     WindowHandleGuard window_;
     ClipboardListenerGuard clipboard_listener_;
     WtsSessionGuard wts_session_;
@@ -121,6 +135,7 @@ private:
     TimerGuard vault_timer_;
     TimerGuard paste_dispatch_timer_;
     clipshield::RestoreMap restore_vault_;
+    std::unique_ptr<clipshield::ui::SettingsWindow> settings_window_;
 };
 
 } // namespace clipshield::daemon
