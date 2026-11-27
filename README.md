@@ -1,14 +1,32 @@
 # ClipShield
 
+[![ClipShield CI](https://github.com/jairojimenez8342/clipshield/actions/workflows/ci.yml/badge.svg)](https://github.com/jairojimenez8342/clipshield/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+![Platform: Windows 11 x64](https://img.shields.io/badge/Windows%2011-x64%20%7C%20Static%20%2FMT-0078D6)
+![Network Imports: Zero](https://img.shields.io/badge/Network%20DLLs-0%20Verified-2EA44F)
+
 **100% offline Windows 11 clipboard privacy guard and reversible secret sanitizer.**
+
+> [Download Releases](https://github.com/jairojimenez8342/clipshield/releases) · [Security Threat Model](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [CI Builds](https://github.com/jairojimenez8342/clipshield/actions/workflows/ci.yml)
 
 Copying an API key, `.env` credential, JWT, IBAN, or connection string in Windows normally saves it into **Windows Clipboard History (`Win + V`)**, **Cloud Clipboard sync**, and makes it trivial to leak verbatim when pasting prompts into ChatGPT, Claude, Gemini, or Slack.
 
 ClipShield sits quietly in your Windows 11 system tray (`asInvoker`, zero Admin rights, **zero networking libraries**):
 1. **Auto-Shield on copy:** Detects secrets/PII in `< 1 ms` and attaches `CanIncludeInClipboardHistory = 0` + `CanUploadToCloudClipboard = 0` flags so Windows suppresses the copy from `Win + V` and Cloud Sync, with automatic clipboard wipe after `45s` (configurable) and immediate wipe on `Win + L`.
-2. **Sanitize & Paste (`Ctrl + Alt + V`):** Replaces detected secrets in-place with deterministic collision-free placeholders (`[API_KEY_1]`, `[URI_CREDENTIAL_1]`, `[EMAIL_1]`), pastes safely into any app, and keeps originals only in an ephemeral encrypted/scrubbed RAM `RestoreMap` vault (`300s` default timeout).
+2. **Sanitize & Paste (`Ctrl + Alt + V`):** Replaces detected secrets in-place with deterministic collision-free placeholders (`[API_KEY_1]`, `[URI_CREDENTIAL_1]`, `[EMAIL_1]`), pastes safely into any app, and keeps originals only in an ephemeral scrubbed RAM `RestoreMap` vault (`300s` default timeout).
 3. **Restore AI Reply (`Ctrl + Alt + R`):** Restores placeholders in an AI response back to real secrets on a **Win+V-protected clipboard** (hidden from clipboard history and auto-cleared after timeout).
 4. **0 MB WebView2 in idle:** Settings run inside a local WebView2 dashboard loaded on demand via `NavigateToString` and completely torn down (`0` `msedgewebview2.exe` child processes) when closed.
+
+<!-- Add your 30-45s demo GIF or video here before posting publicly -->
+
+### Workflow at a Glance
+
+```text
+1. Copy:        postgres://admin:s3cr3t@db.internal:5432/app   (Auto-shielded: hidden from Win + V)
+2. Ctrl+Alt+V:  postgres://[URI_CREDENTIAL_1]@db.internal:5432/app   (Pasted safely to AI chat)
+3. Ctrl+Alt+R:  Restores AI's updated config snippet back with real secret on protected clipboard
+4. Win + L:     Instant SecureZeroMemory wipe of protected clipboard + RAM vault
+```
 
 ---
 
@@ -74,7 +92,7 @@ Non-secret technical text such as Git SHA-256 commits, RFC 4122 UUIDs, ISO times
 ## Quick Start & Installation
 
 ### Portable ZIP (`win-x64`)
-1. Download `ClipShield-1.0.0-win-x64-portable.zip` and `SHA256SUMS.txt` from Releases.
+1. Download `ClipShield-1.0.0-win-x64-portable.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/jairojimenez8342/clipshield/releases).
 2. Verify SHA-256 checksum:
    ```powershell
    Get-FileHash .\ClipShield-1.0.0-win-x64-portable.zip -Algorithm SHA256

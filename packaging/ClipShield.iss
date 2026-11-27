@@ -4,6 +4,7 @@
 #define MyAppName "ClipShield"
 #define MyAppVersion "1.0.0"
 #define MyAppPublisher "ClipShield Project"
+#define MyAppURL "https://github.com/jairojimenez8342/clipshield"
 #define MyAppExeName "clipshield_daemon.exe"
 
 [Setup]
@@ -11,6 +12,9 @@ AppId={{8E9B7D1A-4B2C-4E12-A3E9-8F9D4F51B201}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}/issues
+AppUpdatesURL={#MyAppURL}/releases
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 PrivilegesRequired=lowest
