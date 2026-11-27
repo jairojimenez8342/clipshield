@@ -109,6 +109,8 @@ std::string BuildStatePayloadJson(
     out.append(snapshot.paused ? "true,\n" : "false,\n");
     out.append("  \"has_active_protection\": ");
     out.append(snapshot.has_active_protection ? "true,\n" : "false,\n");
+    out.append("  \"start_with_windows\": ");
+    out.append(snapshot.start_with_windows ? "true,\n" : "false,\n");
     out.append("  \"vault_entry_count\": " + std::to_string(snapshot.vault_entry_count) + ",\n");
     out.append("  \"blocked_events_count\": " + std::to_string(snapshot.blocked_events_count) + ",\n");
     out.append("  \"config_path\": ");
@@ -149,6 +151,8 @@ std::string ProcessUiMessage(
     std::string msg_type;
     bool saw_type = false;
     bool saw_config = false;
+    bool saw_enabled = false;
+    bool enabled_arg = false;
     clipshield::daemon::DaemonConfig candidate_cfg;
 
     cursor.SkipWhitespace();
@@ -176,6 +180,12 @@ std::string ProcessUiMessage(
                     return MakeErrorEnvelope(callbacks, "save_config", parse_err);
                 }
                 saw_config = true;
+            } else if (key == "enabled") {
+                if (!cursor.ParseBool(enabled_arg)) {
+                    return MakeErrorEnvelope(
+                        callbacks, "set_startup", "Field 'enabled' must be a boolean.");
+                }
+                saw_enabled = true;
             } else {
                 if (!cursor.SkipUnknownValue(parse_err)) {
                     return MakeErrorEnvelope(callbacks, "invalid", parse_err);
@@ -250,6 +260,27 @@ std::string ProcessUiMessage(
         }
 
         return MakeSuccessEnvelope(callbacks, "save_config");
+    }
+
+    if (msg_type == "set_startup") {
+        if (!saw_enabled) {
+            return MakeErrorEnvelope(
+                callbacks, "set_startup", "Missing 'enabled' boolean in set_startup command.");
+        }
+        std::string startup_err;
+        bool updated = false;
+        if (callbacks.set_start_with_windows) {
+            updated = callbacks.set_start_with_windows(enabled_arg, startup_err);
+        } else {
+            startup_err = "Startup registry callback is not attached.";
+        }
+        if (!updated) {
+            return MakeErrorEnvelope(
+                callbacks,
+                "set_startup",
+                startup_err.empty() ? "Failed to update Windows startup setting." : startup_err);
+        }
+        return MakeSuccessEnvelope(callbacks, "set_startup");
     }
 
     return MakeErrorEnvelope(callbacks, "unknown", "Unknown UI command.");

@@ -37,6 +37,7 @@ struct CliOverrides {
     std::optional<std::filesystem::path> config_path;
     bool verbose = false;
     bool show_help = false;
+    bool allow_multiple = false;
 };
 
 enum class ConfigLoadStatus {
@@ -90,6 +91,16 @@ void AppendDaemonConfigJson(const DaemonConfig& config, std::string& out);
 
 /** Converts a Windows std::filesystem::path safely to UTF-8. */
 [[nodiscard]] std::string WidePathToUtf8(const std::filesystem::path& path);
+
+/**
+ * Converts Windows UTF-16 command-line arguments strictly to UTF-8 strings
+ * (rejecting broken UTF-16 surrogates via WC_ERR_INVALID_CHARS).
+ */
+[[nodiscard]] bool WideArgsToUtf8(
+    int argc,
+    const wchar_t* const* wargv,
+    std::vector<std::string>& out_args,
+    std::string& out_error);
 
 /** Parses daemon CLI arguments strictly; rejects invalid or overflowing values. */
 [[nodiscard]] bool ParseDaemonArgs(

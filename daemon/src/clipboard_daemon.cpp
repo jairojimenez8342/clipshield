@@ -1,5 +1,8 @@
 #include "clipboard_daemon.hpp"
 #include "foreground_app.hpp"
+#include "resource.h"
+#include "single_instance.hpp"
+#include "startup_registry.hpp"
 
 #include <array>
 #include <atomic>
@@ -32,8 +35,6 @@ constexpr UINT kMenuCmdRestore = 2002;
 constexpr UINT kMenuCmdClearVault = 2003;
 constexpr UINT kMenuCmdClearClipboard = 2004;
 constexpr UINT kMenuCmdExit = 2005;
-
-constexpr wchar_t kDaemonWindowClass[] = L"ClipShieldDaemonHiddenWindow";
 
 std::atomic<HWND> g_daemon_hwnd{nullptr};
 
@@ -357,13 +358,14 @@ int ClipboardDaemon::Run() {
         return 1;
     }
     msg_taskbar_created_ = ::RegisterWindowMessageW(L"TaskbarCreated");
+    msg_open_settings_ = ::RegisterWindowMessageW(kOpenSettingsMessageName);
 
     const HINSTANCE hinstance = ::GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = &ClipboardDaemon::WndProc;
     wc.hInstance = hinstance;
-    wc.lpszClassName = kDaemonWindowClass;
+    wc.lpszClassName = kDaemonWindowClassName;
 
     if (::RegisterClassExW(&wc) == 0) {
         const DWORD err = ::GetLastError();
@@ -376,7 +378,7 @@ int ClipboardDaemon::Run() {
     // Hidden top-level tool window: supports TaskbarCreated broadcasts and TrackPopupMenuEx.
     HWND raw_hwnd = ::CreateWindowExW(
         WS_EX_TOOLWINDOW,
-        kDaemonWindowClass,
+        kDaemonWindowClassName,
         L"ClipShield Clipboard Daemon",
         WS_POPUP,
         0, 0, 0, 0,
@@ -418,7 +420,16 @@ int ClipboardDaemon::Run() {
         LogMetadata("RegisterHotKey(Ctrl+Alt+R) failed err=" + std::to_string(restore_hotkey_.LastError()));
     }
 
-    HICON shared_icon = ::LoadIconW(nullptr, MAKEINTRESOURCEW(32518)); // IDI_SHIELD
+    HICON shared_icon = reinterpret_cast<HICON>(::LoadImageW(
+        hinstance,
+        MAKEINTRESOURCEW(IDI_CLIPSHIELD_APP),
+        IMAGE_ICON,
+        ::GetSystemMetrics(SM_CXSMICON),
+        ::GetSystemMetrics(SM_CYSMICON),
+        LR_SHARED));
+    if (shared_icon == nullptr) {
+        shared_icon = ::LoadIconW(nullptr, MAKEINTRESOURCEW(32518)); // IDI_SHIELD
+    }
     if (shared_icon == nullptr) {
         shared_icon = ::LoadIconW(nullptr, MAKEINTRESOURCEW(32512)); // IDI_APPLICATION
     }
@@ -469,6 +480,10 @@ LRESULT ClipboardDaemon::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARA
         if (tray_icon_.Recreate()) {
             LogMetadata("Tray icon recreated after TaskbarCreated");
         }
+        return 0;
+    }
+    if (msg_open_settings_ != 0 && msg == msg_open_settings_) {
+        OpenSettingsWindow();
         return 0;
     }
 
@@ -1052,6 +1067,19 @@ void ClipboardDaemon::OpenSettingsWindow() {
         callbacks.apply_and_save_config = [this](const DaemonConfig& candidate, std::string& err) {
             return ApplyAndSaveConfigFromUi(candidate, err);
         };
+        callbacks.set_start_with_windows = [this](bool enabled, std::string& err) {
+            const auto exe_path = GetCurrentExecutablePath();
+            if (!exe_path.has_value()) {
+                err = "Failed to determine current executable path.";
+                return false;
+            }
+            const bool ok = SetStartupEnabled(enabled, *exe_path, err);
+            if (ok) {
+                LogMetadata(std::string("Updated Start with Windows enabled=") +
+                            (enabled ? "true" : "false"));
+            }
+            return ok;
+        };
         settings_window_ = std::make_unique<clipshield::ui::SettingsWindow>(std::move(callbacks));
     }
     settings_window_->OpenOrFocus();
@@ -1061,6 +1089,7 @@ clipshield::ui::DaemonLiveSnapshot ClipboardDaemon::BuildLiveSnapshot() const {
     clipshield::ui::DaemonLiveSnapshot snap;
     snap.paused = policy_.IsPaused();
     snap.has_active_protection = policy_.HasActiveProtection();
+    snap.start_with_windows = IsStartupEnabled();
     snap.vault_entry_count = restore_vault_.Size();
     snap.blocked_events_count = blocked_events_count_;
     if (config_path_.has_value()) {

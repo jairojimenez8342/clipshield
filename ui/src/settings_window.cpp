@@ -1,5 +1,10 @@
 #include "settings_window.hpp"
+#include "resource.h"
 #include "ui_settings_html.hpp"
+
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
 
 #include <filesystem>
 #include <functional>
@@ -103,6 +108,23 @@ bool WideToUtf8Local(std::wstring_view wide, std::string& out) {
     return true;
 }
 
+HICON LoadSettingsAppIcon(HINSTANCE hinstance, int cx, int cy) noexcept {
+    HICON icon = reinterpret_cast<HICON>(::LoadImageW(
+        hinstance,
+        MAKEINTRESOURCEW(IDI_CLIPSHIELD_APP),
+        IMAGE_ICON,
+        cx,
+        cy,
+        LR_SHARED));
+    if (icon == nullptr) {
+        icon = ::LoadIconW(nullptr, MAKEINTRESOURCEW(32518)); // IDI_SHIELD
+    }
+    if (icon == nullptr) {
+        icon = ::LoadIconW(nullptr, MAKEINTRESOURCEW(32512)); // IDI_APPLICATION
+    }
+    return icon;
+}
+
 } // namespace
 
 SettingsWindow::SettingsWindow(UiHostCallbacks callbacks)
@@ -133,7 +155,10 @@ void SettingsWindow::OpenOrFocus() {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = &SettingsWindow::WndProc;
     wc.hInstance = hinstance;
-    wc.hIcon = ::LoadIconW(nullptr, MAKEINTRESOURCEW(32512));   // IDI_APPLICATION
+    wc.hIcon = LoadSettingsAppIcon(
+        hinstance, ::GetSystemMetrics(SM_CXICON), ::GetSystemMetrics(SM_CYICON));
+    wc.hIconSm = LoadSettingsAppIcon(
+        hinstance, ::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON));
     wc.hCursor = ::LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // IDC_ARROW
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOWTEXT + 1);
     wc.lpszClassName = kSettingsWindowClass;
@@ -252,6 +277,22 @@ LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPA
         case WM_SIZE:
             self->ResizeWebViewToClient();
             return 0;
+
+        case WM_DPICHANGED: {
+            const RECT* suggested = reinterpret_cast<const RECT*>(lparam);
+            if (suggested != nullptr) {
+                (void)::SetWindowPos(
+                    hwnd,
+                    nullptr,
+                    suggested->left,
+                    suggested->top,
+                    suggested->right - suggested->left,
+                    suggested->bottom - suggested->top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            self->ResizeWebViewToClient();
+            return 0;
+        }
 
         case WM_CLOSE:
             self->CloseAndDestroy();

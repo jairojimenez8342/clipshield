@@ -120,6 +120,7 @@ private:
     UINT fmt_history_ = 0;
     UINT fmt_cloud_ = 0;
     UINT msg_taskbar_created_ = 0;
+    UINT msg_open_settings_ = 0;
     int paste_wait_ticks_ = 0;
     bool pending_paste_ = false;
     std::size_t blocked_events_count_ = 0;

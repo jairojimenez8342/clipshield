@@ -12,6 +12,7 @@ namespace clipshield::ui {
 struct DaemonLiveSnapshot {
     bool paused = false;
     bool has_active_protection = false;
+    bool start_with_windows = false;
     std::size_t vault_entry_count = 0;
     std::size_t blocked_events_count = 0;
     std::string config_path;
@@ -31,6 +32,7 @@ struct UiHostCallbacks {
     std::function<void()> clear_vault;
     std::function<bool(const clipshield::daemon::DaemonConfig& candidate, std::string& out_error)>
         apply_and_save_config;
+    std::function<bool(bool enabled, std::string& out_error)> set_start_with_windows;
 };
 
 /**

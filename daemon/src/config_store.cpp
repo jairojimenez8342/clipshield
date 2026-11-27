@@ -37,12 +37,14 @@ bool Utf8PathToWide(std::string_view utf8, std::filesystem::path& out_path) {
         return false;
     }
     const int src_len = static_cast<int>(utf8.size());
-    const int needed = ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), src_len, nullptr, 0);
+    const int needed = ::MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), src_len, nullptr, 0);
     if (needed <= 0) {
         return false;
     }
     std::wstring wide(static_cast<std::size_t>(needed), L'\0');
-    const int written = ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), src_len, wide.data(), needed);
+    const int written = ::MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), src_len, wide.data(), needed);
     if (written != needed) {
         return false;
     }
@@ -842,6 +844,57 @@ std::string WidePathToUtf8(const std::filesystem::path& path) {
     return out;
 }
 
+bool WideArgsToUtf8(
+    int argc,
+    const wchar_t* const* wargv,
+    std::vector<std::string>& out_args,
+    std::string& out_error) {
+    out_args.clear();
+    out_error.clear();
+    if (argc <= 0 || wargv == nullptr) {
+        out_error = "Empty command line arguments.";
+        return false;
+    }
+
+    out_args.reserve(static_cast<std::size_t>(argc));
+    for (int i = 0; i < argc; ++i) {
+        const wchar_t* warg = wargv[i];
+        if (warg == nullptr) {
+            out_args.clear();
+            out_error = "Null command line argument.";
+            return false;
+        }
+        const std::size_t wlen = std::wcslen(warg);
+        if (wlen == 0) {
+            out_args.emplace_back();
+            continue;
+        }
+        if (wlen > static_cast<std::size_t>((std::numeric_limits<int>::max)())) {
+            out_args.clear();
+            out_error = "Command line argument exceeds maximum length.";
+            return false;
+        }
+        const int src_len = static_cast<int>(wlen);
+        const int needed = ::WideCharToMultiByte(
+            CP_UTF8, WC_ERR_INVALID_CHARS, warg, src_len, nullptr, 0, nullptr, nullptr);
+        if (needed <= 0) {
+            out_args.clear();
+            out_error = "Invalid UTF-16 sequence in command line arguments.";
+            return false;
+        }
+        std::string utf8(static_cast<std::size_t>(needed), '\0');
+        const int written = ::WideCharToMultiByte(
+            CP_UTF8, WC_ERR_INVALID_CHARS, warg, src_len, utf8.data(), needed, nullptr, nullptr);
+        if (written != needed) {
+            out_args.clear();
+            out_error = "Failed to encode UTF-16 command line argument as UTF-8.";
+            return false;
+        }
+        out_args.push_back(std::move(utf8));
+    }
+    return true;
+}
+
 bool ParseDaemonArgs(
     int argc,
     char* argv[],
@@ -858,6 +911,10 @@ bool ParseDaemonArgs(
         }
         if (arg == "--verbose" || arg == "-v") {
             out_overrides.verbose = true;
+            continue;
+        }
+        if (arg == "--allow-multiple") {
+            out_overrides.allow_multiple = true;
             continue;
         }
         if (arg == "--clear-seconds") {

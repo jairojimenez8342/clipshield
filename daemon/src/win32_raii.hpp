@@ -659,4 +659,106 @@ private:
     bool should_uninit_ = false;
 };
 
+/** RAII wrapper for memory returned by Win32 LocalAlloc-family APIs (e.g. CommandLineToArgvW). */
+template <typename T>
+class LocalFreeGuard {
+public:
+    explicit LocalFreeGuard(T ptr = nullptr) noexcept
+        : ptr_(ptr) {}
+
+    ~LocalFreeGuard() noexcept {
+        Reset();
+    }
+
+    LocalFreeGuard(const LocalFreeGuard&) = delete;
+    LocalFreeGuard& operator=(const LocalFreeGuard&) = delete;
+
+    LocalFreeGuard(LocalFreeGuard&& other) noexcept
+        : ptr_(other.Release()) {}
+
+    LocalFreeGuard& operator=(LocalFreeGuard&& other) noexcept {
+        if (this != &other) {
+            Reset(other.Release());
+        }
+        return *this;
+    }
+
+    void Reset(T new_ptr = nullptr) noexcept {
+        if (ptr_ != nullptr) {
+            (void)::LocalFree(static_cast<HLOCAL>(ptr_));
+        }
+        ptr_ = new_ptr;
+    }
+
+    [[nodiscard]] T Get() const noexcept {
+        return ptr_;
+    }
+
+    [[nodiscard]] T Release() noexcept {
+        T p = ptr_;
+        ptr_ = nullptr;
+        return p;
+    }
+
+    explicit operator bool() const noexcept {
+        return ptr_ != nullptr;
+    }
+
+private:
+    T ptr_ = nullptr;
+};
+
+/** RAII wrapper for Windows Registry HKEY handles closed via RegCloseKey. */
+class RegKeyGuard {
+public:
+    explicit RegKeyGuard(HKEY key = nullptr) noexcept
+        : key_(key) {}
+
+    ~RegKeyGuard() noexcept {
+        Reset();
+    }
+
+    RegKeyGuard(const RegKeyGuard&) = delete;
+    RegKeyGuard& operator=(const RegKeyGuard&) = delete;
+
+    RegKeyGuard(RegKeyGuard&& other) noexcept
+        : key_(other.Release()) {}
+
+    RegKeyGuard& operator=(RegKeyGuard&& other) noexcept {
+        if (this != &other) {
+            Reset(other.Release());
+        }
+        return *this;
+    }
+
+    void Reset(HKEY new_key = nullptr) noexcept {
+        if (key_ != nullptr) {
+            (void)::RegCloseKey(key_);
+        }
+        key_ = new_key;
+    }
+
+    [[nodiscard]] HKEY* Put() noexcept {
+        Reset();
+        return &key_;
+    }
+
+    [[nodiscard]] HKEY Get() const noexcept {
+        return key_;
+    }
+
+    [[nodiscard]] HKEY Release() noexcept {
+        HKEY k = key_;
+        key_ = nullptr;
+        return k;
+    }
+
+    explicit operator bool() const noexcept {
+        return key_ != nullptr;
+    }
+
+private:
+    HKEY key_ = nullptr;
+};
+
 } // namespace clipshield::daemon

@@ -400,6 +400,15 @@
 
             <button type="button" id="btn-save-general" class="btn primary">Save &amp; Apply</button>
           </div>
+
+          <div class="card">
+            <div class="kpi-label">Windows Sign-in Startup (Opt-in, No Admin)</div>
+            <label class="checkbox-row">
+              <input id="inp-startup" type="checkbox">
+              <span>Start ClipShield automatically when I sign in to Windows</span>
+            </label>
+            <div class="item-meta">Writes quoted current-user Run entry (HKCU\...\Run\ClipShield). Disabled by default.</div>
+          </div>
         </section>
 
         <section id="tab-rules" class="panel">
@@ -506,6 +515,7 @@
       const inpClearSec = document.getElementById("inp-clear-sec");
       const inpVaultSec = document.getElementById("inp-vault-sec");
       const inpNotif = document.getElementById("inp-notifications");
+      const inpStartup = document.getElementById("inp-startup");
 
       const rulesListEl = document.getElementById("rules-list");
       const rulesCountEl = document.getElementById("rules-count");
@@ -546,6 +556,7 @@
         kpiVaultEl.textContent = vc === 1 ? "1 entry" : vc + " entries";
         kpiBlockedEl.textContent = String(state.blocked_events_count || 0);
         cfgPathEl.textContent = state.config_path || "(default local AppData unavailable)";
+        inpStartup.checked = Boolean(state.start_with_windows);
       }
 
       function syncDraftToInputs() {
@@ -748,6 +759,9 @@
       });
 
       document.getElementById("btn-save-general").addEventListener("click", saveDraftConfig);
+      inpStartup.addEventListener("change", function () {
+        sendToHost({ type: "set_startup", enabled: Boolean(inpStartup.checked) });
+      });
       document.getElementById("btn-save-rules").addEventListener("click", saveDraftConfig);
       document.getElementById("btn-save-apps").addEventListener("click", saveDraftConfig);
       document.getElementById("btn-save-allow").addEventListener("click", saveDraftConfig);
@@ -836,6 +850,10 @@
             showBanner(false, data.error_message);
           } else if (data.action === "save_config" && data.save_ok) {
             showBanner(true, "Configuration saved atomically and hot-reloaded.");
+          } else if (data.action === "set_startup" && data.save_ok) {
+            showBanner(true, data.start_with_windows
+              ? "Enabled Start with Windows for current user."
+              : "Disabled Start with Windows.");
           } else if (data.action === "clear_clipboard") {
             showBanner(true, "Clipboard and RAM restore vault cleared.");
           } else if (data.action === "clear_vault") {

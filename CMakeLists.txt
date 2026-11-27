@@ -140,12 +140,15 @@ if(WIN32)
         daemon/src/clipboard_daemon.cpp
         daemon/src/foreground_app.cpp
         daemon/src/config_store.cpp
+        daemon/src/single_instance.cpp
+        daemon/src/startup_registry.cpp
         ui/src/ui_bridge.cpp
         ui/src/settings_window.cpp
         "${CLIPSHIELD_SETTINGS_HTML_HEADER}"
     )
     target_include_directories(clipshield_daemon_lib PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/daemon/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/daemon/resources
         ${CMAKE_CURRENT_SOURCE_DIR}/ui/src
     )
     target_include_directories(clipshield_daemon_lib PRIVATE
@@ -161,8 +164,10 @@ if(WIN32)
     )
     clipshield_configure_target(clipshield_daemon_lib FALSE)
 
-    add_executable(clipshield_daemon
+    add_executable(clipshield_daemon WIN32
         daemon/src/main.cpp
+        daemon/resources/clipshield_daemon.rc
+        daemon/resources/clipshield_daemon.manifest
     )
     target_link_libraries(clipshield_daemon PRIVATE clipshield_daemon_lib)
     clipshield_configure_target(clipshield_daemon TRUE)

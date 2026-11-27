@@ -1,6 +1,8 @@
 #include "clipboard_daemon.hpp"
 #include "config_store.hpp"
 #include "foreground_app.hpp"
+#include "single_instance.hpp"
+#include "startup_registry.hpp"
 #include "ui_bridge.hpp"
 #include "clipshield/detector.hpp"
 
@@ -693,12 +695,15 @@ void TestUiBridgeAndOfflinePolicy() {
     int clear_vault_calls = 0;
     int save_calls = 0;
     bool force_disk_error = false;
+    bool start_with_windows = false;
+    bool force_startup_error = false;
 
     UiHostCallbacks callbacks;
     callbacks.get_snapshot = [&]() {
         DaemonLiveSnapshot s;
         s.paused = paused;
         s.has_active_protection = !paused;
+        s.start_with_windows = start_with_windows;
         s.vault_entry_count = vault_count;
         s.blocked_events_count = blocked_count;
         s.config_path = WidePathToUtf8(cfg_file);
@@ -727,6 +732,14 @@ void TestUiBridgeAndOfflinePolicy() {
             return false;
         }
         live_cfg = candidate;
+        return true;
+    };
+    callbacks.set_start_with_windows = [&](bool enabled, std::string& out_err) {
+        if (force_startup_error) {
+            out_err = "Simulated registry error.";
+            return false;
+        }
+        start_with_windows = enabled;
         return true;
     };
 
@@ -854,6 +867,214 @@ void TestUiBridgeAndOfflinePolicy() {
                    live_cfg.clear_after_seconds == 15,
                "Failed atomic persistence preserves prior live DaemonConfig");
     }
+
+    // 4. set_startup command positive and negative/revert traps.
+    {
+        const std::string res_ok =
+            ProcessUiMessage("{\"type\":\"set_startup\",\"enabled\":true}", callbacks);
+        Expect(res_ok.find("\"save_ok\": true") != std::string::npos &&
+                   res_ok.find("\"start_with_windows\": true") != std::string::npos &&
+                   start_with_windows,
+               "set_startup true updates startup state cleanly");
+
+        const std::string res_missing = ProcessUiMessage("{\"type\":\"set_startup\"}", callbacks);
+        Expect(res_missing.find("\"save_ok\": false") != std::string::npos,
+               "set_startup without enabled boolean is rejected");
+
+        const std::string res_wrong_type =
+            ProcessUiMessage("{\"type\":\"set_startup\",\"enabled\":\"yes\"}", callbacks);
+        Expect(res_wrong_type.find("\"save_ok\": false") != std::string::npos,
+               "set_startup with non-boolean enabled is rejected");
+
+        force_startup_error = true;
+        const std::string res_reg_fail =
+            ProcessUiMessage("{\"type\":\"set_startup\",\"enabled\":false}", callbacks);
+        Expect(res_reg_fail.find("\"save_ok\": false") != std::string::npos &&
+                   res_reg_fail.find("\"start_with_windows\": true") != std::string::npos &&
+                   start_with_windows,
+               "Failed set_startup reports real start_with_windows=true for UI checkbox revert");
+    }
+}
+
+void TestSingleInstanceGuardAndNotify() {
+    using namespace clipshield::daemon;
+
+    const std::wstring test_mutex =
+        L"Local\\ClipShield_Test_Single_" + std::to_wstring(::GetCurrentProcessId());
+
+    // Positive 1 + Negative trap 1: unique acquisition and collision on second guard.
+    {
+        SingleInstanceGuard g1;
+        Expect(g1.Acquire(test_mutex) == SingleInstanceStatus::Acquired && g1.IsOwner(),
+               "First SingleInstanceGuard acquires test mutex");
+
+        SingleInstanceGuard g2;
+        Expect(g2.Acquire(test_mutex) == SingleInstanceStatus::AlreadyRunning && !g2.IsOwner(),
+               "Second SingleInstanceGuard detects AlreadyRunning on held test mutex");
+    }
+
+    // Positive 2: RAII destructor releases mutex so a new guard acquires it cleanly.
+    {
+        SingleInstanceGuard g3;
+        Expect(g3.Acquire(test_mutex) == SingleInstanceStatus::Acquired && g3.IsOwner(),
+               "SingleInstanceGuard re-acquires mutex cleanly after RAII release");
+        g3.Release();
+        Expect(!g3.IsOwner(), "Explicit Release() relinquishes ownership");
+    }
+
+    // Negative traps: invalid mutex names and missing window class notification fail safely.
+    {
+        SingleInstanceGuard bad;
+        Expect(bad.Acquire(L"") == SingleInstanceStatus::Error && !bad.IsOwner(),
+               "Empty mutex name returns Error safely");
+        Expect(!NotifyExistingDaemonToOpenSettings(
+                   L"ClipShield_NonExistent_Class_99999", kOpenSettingsMessageName),
+               "NotifyExistingDaemonToOpenSettings returns false for missing window");
+        Expect(!NotifyExistingDaemonToOpenSettings(L"", kOpenSettingsMessageName),
+               "NotifyExistingDaemonToOpenSettings rejects empty class name");
+    }
+}
+
+void TestWideArgsAndUnicodeConfigPaths() {
+    using namespace clipshield::daemon;
+
+    // Positive 1: exact UTF-16 -> UTF-8 -> UTF-16 round-trip preserving spaces & Unicode.
+    {
+        const std::wstring expected_path = L"C:\\Users\\Mar\u00EDa Jos\u00E9\\my cfg.json";
+        std::wstring arg0 = L"clipshield_daemon";
+        std::wstring arg1 = L"--config";
+        std::wstring arg2 = expected_path;
+        std::wstring arg3 = L"--allow-multiple";
+        std::wstring arg4 = L"--verbose";
+        std::array<const wchar_t*, 5> wargv = {
+            arg0.c_str(), arg1.c_str(), arg2.c_str(), arg3.c_str(), arg4.c_str()};
+
+        std::vector<std::string> utf8_args;
+        std::string err;
+        Expect(WideArgsToUtf8(static_cast<int>(wargv.size()), wargv.data(), utf8_args, err),
+               "WideArgsToUtf8 converts Unicode command line arguments");
+
+        std::vector<char*> argv_ptrs;
+        for (auto& s : utf8_args) {
+            argv_ptrs.push_back(s.data());
+        }
+        CliOverrides overrides;
+        Expect(ParseDaemonArgs(static_cast<int>(argv_ptrs.size()), argv_ptrs.data(), overrides, err),
+               "ParseDaemonArgs accepts Unicode --config path and --allow-multiple");
+        Expect(overrides.config_path.has_value() &&
+                   overrides.config_path->wstring() == expected_path,
+               "Unicode --config path matches L\"C:\\\\Users\\\\María José\\\\my cfg.json\" byte-for-byte");
+        Expect(overrides.allow_multiple && overrides.verbose,
+               "--allow-multiple and --verbose flags parsed from wide argv");
+    }
+
+    // Positive 2: --help and --clear-seconds via WideArgsToUtf8.
+    {
+        const wchar_t* wargv[] = {L"clipshield_daemon", L"--clear-seconds", L"20", L"--help"};
+        std::vector<std::string> utf8_args;
+        std::string err;
+        Expect(WideArgsToUtf8(4, wargv, utf8_args, err), "WideArgsToUtf8 handles --help args");
+        std::vector<char*> ptrs;
+        for (auto& s : utf8_args) ptrs.push_back(s.data());
+        CliOverrides overrides;
+        Expect(ParseDaemonArgs(4, ptrs.data(), overrides, err) && overrides.show_help,
+               "ParseDaemonArgs sets show_help on wide --help");
+    }
+
+    // Negative traps: unpaired UTF-16 surrogate, empty/null wargv, and invalid UTF-8 --config.
+    {
+        const wchar_t bad_surrogate[] = {0xD800, L'x', 0};
+        const wchar_t* wargv_bad[] = {L"clipshield_daemon", L"--config", bad_surrogate};
+        std::vector<std::string> utf8_args;
+        std::string err;
+        Expect(!WideArgsToUtf8(3, wargv_bad, utf8_args, err),
+               "Broken UTF-16 surrogate in wargv rejected via WC_ERR_INVALID_CHARS");
+        Expect(!WideArgsToUtf8(0, wargv_bad, utf8_args, err),
+               "Zero argc in WideArgsToUtf8 rejected");
+        Expect(!WideArgsToUtf8(1, nullptr, utf8_args, err),
+               "Null wargv in WideArgsToUtf8 rejected");
+
+        char a0[] = "clipshield_daemon";
+        char a1[] = "--config";
+        char a2[] = {'\xFF', '\xFE', 'b', 'a', 'd', '\0'};
+        std::array<char*, 3> bad_utf8_argv = {a0, a1, a2};
+        CliOverrides overrides;
+        Expect(!ParseDaemonArgs(3, bad_utf8_argv.data(), overrides, err),
+               "Invalid UTF-8 bytes in --config rejected via MB_ERR_INVALID_CHARS");
+    }
+}
+
+void TestStartupRegistryOptIn() {
+    using namespace clipshield::daemon;
+
+    // 1. FormatStartupCommand positives & negative traps.
+    {
+        const auto q1 = FormatStartupCommand(L"C:\\Program Files\\ClipShield\\clipshield_daemon.exe");
+        Expect(q1.has_value() && *q1 == L"\"C:\\Program Files\\ClipShield\\clipshield_daemon.exe\"",
+               "FormatStartupCommand quotes absolute path with spaces");
+
+        const auto q2 = FormatStartupCommand(L"\\\\Server\\Share\\ClipShield\\clipshield_daemon.exe");
+        Expect(q2.has_value() && *q2 == L"\"\\\\Server\\Share\\ClipShield\\clipshield_daemon.exe\"",
+               "FormatStartupCommand quotes absolute UNC path");
+
+        Expect(!FormatStartupCommand(L"").has_value(),
+               "FormatStartupCommand rejects empty path");
+        Expect(!FormatStartupCommand(L"clipshield_daemon.exe").has_value(),
+               "FormatStartupCommand rejects relative path");
+        Expect(!FormatStartupCommand(L"C:\\Bad\"Dir\\app.exe").has_value(),
+               "FormatStartupCommand rejects embedded quote");
+        Expect(!FormatStartupCommand(L"C:\\Bad\nDir\\app.exe").has_value(),
+               "FormatStartupCommand rejects control characters");
+    }
+
+    // 2. Isolated HKCU temporary subkey lifecycle with RAII cleanup (never touches Run).
+    struct TestRegTreeGuard {
+        std::wstring subkey;
+        ~TestRegTreeGuard() {
+            if (!subkey.empty()) {
+                (void)::RegDeleteTreeW(HKEY_CURRENT_USER, subkey.c_str());
+            }
+        }
+    };
+
+    const std::wstring test_subkey =
+        L"Software\\ClipShield_Test_Startup_" + std::to_wstring(::GetCurrentProcessId());
+    TestRegTreeGuard reg_guard{test_subkey};
+    (void)::RegDeleteTreeW(HKEY_CURRENT_USER, test_subkey.c_str());
+
+    Expect(!IsStartupEnabled(HKEY_CURRENT_USER, test_subkey, kDefaultStartupValueName),
+           "Missing test registry key reports startup disabled");
+
+    std::string err;
+    Expect(!SetStartupEnabled(
+               true, L"relative.exe", err, HKEY_CURRENT_USER, test_subkey, kDefaultStartupValueName),
+           "SetStartupEnabled rejects relative executable path");
+    Expect(!IsStartupEnabled(HKEY_CURRENT_USER, test_subkey, kDefaultStartupValueName),
+           "Failed SetStartupEnabled leaves registry key disabled");
+
+    Expect(!SetStartupEnabled(
+               true, L"C:\\Bad\"\\clip.exe", err, HKEY_CURRENT_USER, test_subkey, kDefaultStartupValueName),
+           "SetStartupEnabled rejects path containing quote");
+
+    Expect(SetStartupEnabled(
+               true,
+               L"C:\\Program Files\\ClipShield\\clipshield_daemon.exe",
+               err,
+               HKEY_CURRENT_USER,
+               test_subkey,
+               kDefaultStartupValueName),
+           "SetStartupEnabled writes quoted Run value into isolated HKCU test subkey");
+    Expect(IsStartupEnabled(HKEY_CURRENT_USER, test_subkey, kDefaultStartupValueName),
+           "IsStartupEnabled detects written REG_SZ value via RegGetValueW");
+
+    Expect(SetStartupEnabled(
+               false, L"", err, HKEY_CURRENT_USER, test_subkey, kDefaultStartupValueName),
+           "SetStartupEnabled(false) deletes value cleanly");
+    Expect(!IsStartupEnabled(HKEY_CURRENT_USER, test_subkey, kDefaultStartupValueName),
+           "IsStartupEnabled returns false after deletion");
+    Expect(SetStartupEnabled(
+               false, L"", err, HKEY_CURRENT_USER, test_subkey, kDefaultStartupValueName),
+           "Repeated SetStartupEnabled(false) is idempotent");
 }
 
 } // namespace
@@ -870,6 +1091,9 @@ int main() {
     TestForegroundProcessAndExclusions();
     TestConfigStoreAtomicAndValidation();
     TestUiBridgeAndOfflinePolicy();
+    TestSingleInstanceGuardAndNotify();
+    TestWideArgsAndUnicodeConfigPaths();
+    TestStartupRegistryOptIn();
 
     if (g_failures == 0) {
         std::cout << "All ClipShield daemon unit tests passed.\n";
