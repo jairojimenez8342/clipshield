@@ -3,7 +3,6 @@ PackageIdentifier: ClipShield.ClipShield
 PackageVersion: 1.0.0
 InstallerType: zip
 NestedInstallerType: portable
-Scope: user
 NestedInstallerFiles:
   - RelativeFilePath: clipshield_daemon.exe
     PortableCommandAlias: clipshield-daemon
@@ -11,7 +10,7 @@ NestedInstallerFiles:
     PortableCommandAlias: clipshield
 Installers:
   - Architecture: x64
-    InstallerUrl: __RELEASE_ZIP_URL__
-    InstallerSha256: __RELEASE_ZIP_SHA256__
+    InstallerUrl: https://github.com/jairojimenez8342/clipshield/releases/download/v1.0.0/ClipShield-1.0.0-win-x64-portable.zip
+    InstallerSha256: 4643995B29660D0F78AC1100D6DBBFCADC9D21A7C57B98F8D93515A24D483A75
 ManifestType: installer
 ManifestVersion: 1.6.0
