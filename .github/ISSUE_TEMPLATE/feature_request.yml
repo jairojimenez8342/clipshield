@@ -1,0 +1,31 @@
+name: Feature / Detector Request
+description: Suggest a new detector, hotkey option, app compatibility rule, or workflow improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Workflow Problem or Use Case
+      description: What are you trying to keep safe when copying/pasting?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the expected UX, detector rule, or configuration option.
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Area
+      options:
+        - Detector precision / new format
+        - Daemon & Windows 11 integration
+        - Settings UI / Custom Rules
+        - Packaging (WinGet / MSIX / Installer)
+        - Teams / Compliance / Pro feedback
+    validations:
+      required: true

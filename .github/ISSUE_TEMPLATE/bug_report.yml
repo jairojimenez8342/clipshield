@@ -1,0 +1,39 @@
+name: Bug Report
+description: Report a bug, crash, detection false-positive, or Windows 11 issue in ClipShield
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Security & Privacy Reminder:** Never paste real API keys, passwords, tokens, or PII into a public issue. Use synthetic examples (`postgres://demo:pass@localhost:5432/db`) instead.
+        > For security vulnerabilities or bypasses, report privately via [GitHub Security Advisories](https://github.com/jairojimenez8342/clipshield/security/advisories).
+  - type: input
+    id: version
+    attributes:
+      label: ClipShield Version
+      description: Example `v1.0.0` (portable ZIP, user install script, or built from commit hash)
+      placeholder: v1.0.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows Version & Environment
+      description: Windows 11 build (e.g. 24H2) and whether WebView2 Runtime is installed
+      placeholder: Windows 11 24H2 x64
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Clear, minimal steps using ONLY non-sensitive dummy strings
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs Actual Behavior
+    validations:
+      required: true

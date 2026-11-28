@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability (Private)
+    url: https://github.com/jairojimenez8342/clipshield/security/advisories/new
+    about: Privately report security issues, detection bypasses, or CSP/memory bugs.
+  - name: Ideas, Questions & Pro Feedback (Discussions)
+    url: https://github.com/jairojimenez8342/clipshield/discussions
+    about: Ask questions, share workflow feedback, or suggest ClipShield Pro / Teams capabilities.
