@@ -4,6 +4,7 @@
 #include "single_instance.hpp"
 #include "startup_registry.hpp"
 #include "ui_bridge.hpp"
+#include "settings_window.hpp"
 #include "clipshield/detector.hpp"
 
 #include <algorithm>
@@ -1077,6 +1078,76 @@ void TestStartupRegistryOptIn() {
            "Repeated SetStartupEnabled(false) is idempotent");
 }
 
+void TestSettingsWindowTitleAndNcCreate() {
+    using namespace clipshield::ui;
+
+    const HINSTANCE hinst = ::GetModuleHandleW(nullptr);
+    Expect(SettingsWindow::RegisterWindowClass(hinst),
+           "SettingsWindow::RegisterWindowClass succeeds");
+    Expect(SettingsWindow::RegisterWindowClass(hinst),
+           "SettingsWindow::RegisterWindowClass is idempotent");
+
+    // Positive: WM_NCCREATE delegates to DefWindowProcW so the caption is preserved.
+    {
+        HWND hwnd = ::CreateWindowExW(
+            0,
+            kSettingsWindowClass,
+            kSettingsWindowTitle,
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            320,
+            200,
+            nullptr,
+            nullptr,
+            hinst,
+            nullptr);
+        Expect(hwnd != nullptr, "Hidden SettingsWindow class window created");
+        if (hwnd != nullptr) {
+            wchar_t title_buf[128]{};
+            const int len = ::GetWindowTextW(hwnd, title_buf, 128);
+            Expect(len > 0 && std::wstring_view(title_buf) == kSettingsWindowTitle,
+                   "WM_NCCREATE preserves ClipShield Settings window title");
+            Expect(::GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0,
+                   "Null lpCreateParams leaves GWLP_USERDATA zero");
+            (void)::DestroyWindow(hwnd);
+        }
+    }
+
+    // Positive 2: non-null lpCreateParams stores instance pointer cleanly via WM_NCCREATE.
+    {
+        SettingsWindow win(UiHostCallbacks{});
+        Expect(!win.IsOpen(), "Unopened SettingsWindow reports IsOpen() == false");
+        win.CloseAndDestroy();
+
+        HWND hwnd = ::CreateWindowExW(
+            0,
+            kSettingsWindowClass,
+            L"",
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            240,
+            160,
+            nullptr,
+            nullptr,
+            hinst,
+            &win);
+        Expect(hwnd != nullptr, "SettingsWindow class accepts instance lpCreateParams");
+        if (hwnd != nullptr) {
+            Expect(::GetWindowLongPtrW(hwnd, GWLP_USERDATA) == reinterpret_cast<LONG_PTR>(&win),
+                   "WM_NCCREATE stores SettingsWindow pointer in GWLP_USERDATA");
+            Expect(::GetWindowTextLengthW(hwnd) == 0,
+                   "Empty title yields zero window text length");
+            (void)::DestroyWindow(hwnd);
+        }
+    }
+
+    // Negative trap: null lparam on WM_NCCREATE does not dereference null CREATESTRUCTW.
+    Expect(SettingsWindow::WndProc(nullptr, WM_NCCREATE, 0, 0) == 0,
+           "WM_NCCREATE handles null HWND and null lparam safely");
+}
+
 } // namespace
 
 int main() {
@@ -1094,6 +1165,7 @@ int main() {
     TestSingleInstanceGuardAndNotify();
     TestWideArgsAndUnicodeConfigPaths();
     TestStartupRegistryOptIn();
+    TestSettingsWindowTitleAndNcCreate();
 
     if (g_failures == 0) {
         std::cout << "All ClipShield daemon unit tests passed.\n";

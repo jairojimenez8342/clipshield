@@ -3,6 +3,7 @@ name: ClipShield CI
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
 
@@ -97,7 +98,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          ./scripts/package_release.ps1 -Version "1.0.0" -Generator "Ninja Multi-Config"
+          $pkgVersion = "1.0.0"
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -match '^v(.+)$') {
+            $pkgVersion = $Matches[1]
+          }
+          ./scripts/package_release.ps1 -Version $pkgVersion -Generator "Ninja Multi-Config"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify SHA256SUMS.txt Integrity
@@ -120,3 +125,58 @@ jobs:
               throw "Malformed SHA256SUMS line: $line"
             }
           }
+
+      - name: Upload Portable Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: clipshield-win-x64-dist
+          path: |
+            dist/ClipShield-*-win-x64-portable.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: [ linux-core-portability, windows-msvc ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: clipshield-win-x64-dist
+          path: release-assets
+
+      - name: Verify Release Checksums
+        run: |
+          cd release-assets
+          test -s SHA256SUMS.txt
+          grep -E '\.zip$' SHA256SUMS.txt | tr -d '\r' | sha256sum -c -
+          ls -la
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          ZIP_FILE=$(ls release-assets/ClipShield-*-win-x64-portable.zip | head -n 1)
+          test -f "$ZIP_FILE"
+          {
+            echo "## ClipShield ${TAG}"
+            echo ""
+            echo "Reproducible Windows 11 x64 static-CRT (\`/MT\`) release built on GitHub Actions (\`0\` networking DLLs, \`0\` VC++ Redistributable dependencies)."
+            echo ""
+            echo "### SHA-256 Checksums (\`SHA256SUMS.txt\`)"
+            echo '```text'
+            cat release-assets/SHA256SUMS.txt
+            echo '```'
+            echo ""
+            echo "> **Unsigned Binary Notice:** Release binaries are currently unsigned; verify \`SHA256SUMS.txt\` and \`dumpbin /IMPORTS\` locally."
+          } > release-notes.md
+          gh release create "$TAG" \
+            "$ZIP_FILE" \
+            release-assets/SHA256SUMS.txt \
+            --repo "${{ github.repository }}" \
+            --verify-tag \
+            --title "ClipShield ${TAG}" \
+            --notes-file release-notes.md

@@ -17,6 +17,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([\-\+][0-9A-Za-z.\-]+)?$') {
+    throw "Invalid semantic version '$Version'. Expected e.g. 1.0.0 or 1.0.0-rc.1."
+}
+
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
 try {
@@ -130,7 +134,11 @@ try {
         "$hash  $(Split-Path -Leaf $_)"
     }
     $sumFile = Join-Path $resolvedDistDir "SHA256SUMS.txt"
-    Set-Content -Path $sumFile -Value $sumLines -Encoding Ascii
+    [System.IO.File]::WriteAllText(
+        $sumFile,
+        ($sumLines -join "`n") + "`n",
+        [System.Text.Encoding]::ASCII
+    )
 
     Write-Output "[package_release] Created $zipPath and $sumFile"
     $sumLines | ForEach-Object { Write-Output "  $_" }

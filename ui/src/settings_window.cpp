@@ -16,8 +16,6 @@ namespace clipshield::ui {
 
 namespace {
 
-constexpr wchar_t kSettingsWindowClass[] = L"ClipShieldSettingsWindowClass";
-
 template <typename Interface, typename... Args>
 class ComCallback final : public Interface {
 public:
@@ -138,6 +136,22 @@ bool SettingsWindow::IsOpen() const noexcept {
     return hwnd_ != nullptr && ::IsWindow(hwnd_) != FALSE;
 }
 
+bool SettingsWindow::RegisterWindowClass(HINSTANCE hinstance) noexcept {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = &SettingsWindow::WndProc;
+    wc.hInstance = hinstance;
+    wc.hIcon = LoadSettingsAppIcon(
+        hinstance, ::GetSystemMetrics(SM_CXICON), ::GetSystemMetrics(SM_CYICON));
+    wc.hIconSm = LoadSettingsAppIcon(
+        hinstance, ::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON));
+    wc.hCursor = ::LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // IDC_ARROW
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOWTEXT + 1);
+    wc.lpszClassName = kSettingsWindowClass;
+
+    return ::RegisterClassExW(&wc) != 0 || ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+}
+
 void SettingsWindow::OpenOrFocus() {
     if (IsOpen()) {
         if (::IsIconic(hwnd_) != FALSE) {
@@ -151,19 +165,7 @@ void SettingsWindow::OpenOrFocus() {
     }
 
     const HINSTANCE hinstance = ::GetModuleHandleW(nullptr);
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = &SettingsWindow::WndProc;
-    wc.hInstance = hinstance;
-    wc.hIcon = LoadSettingsAppIcon(
-        hinstance, ::GetSystemMetrics(SM_CXICON), ::GetSystemMetrics(SM_CYICON));
-    wc.hIconSm = LoadSettingsAppIcon(
-        hinstance, ::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON));
-    wc.hCursor = ::LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // IDC_ARROW
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOWTEXT + 1);
-    wc.lpszClassName = kSettingsWindowClass;
-
-    if (::RegisterClassExW(&wc) == 0 && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+    if (!RegisterWindowClass(hinstance)) {
         ShowWebViewUnavailableMessage(HRESULT_FROM_WIN32(::GetLastError()));
         return;
     }
@@ -180,7 +182,7 @@ void SettingsWindow::OpenOrFocus() {
     hwnd_ = ::CreateWindowExW(
         0,
         kSettingsWindowClass,
-        L"ClipShield Settings (100% Offline)",
+        kSettingsWindowTitle,
         WS_OVERLAPPEDWINDOW,
         x, y, width, height,
         nullptr,
@@ -262,10 +264,12 @@ void SettingsWindow::CloseAndDestroy() noexcept {
 
 LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     if (msg == WM_NCCREATE) {
-        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
-        auto* self = static_cast<SettingsWindow*>(cs->lpCreateParams);
-        (void)::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-        return TRUE;
+        const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+        if (cs != nullptr && cs->lpCreateParams != nullptr) {
+            (void)::SetWindowLongPtrW(
+                hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        }
+        return ::DefWindowProcW(hwnd, msg, wparam, lparam);
     }
 
     auto* self = reinterpret_cast<SettingsWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));

@@ -16,6 +16,9 @@
 
 namespace clipshield::ui {
 
+inline constexpr wchar_t kSettingsWindowClass[] = L"ClipShieldSettingsWindowClass";
+inline constexpr wchar_t kSettingsWindowTitle[] = L"ClipShield Settings (100% Offline)";
+
 /**
  * Lazy-instantiated Win32 + Microsoft Edge WebView2 Settings window.
  * Zero WebView2 resources exist until OpenOrFocus() is invoked; closing the window
@@ -44,6 +47,12 @@ public:
     void CloseAndDestroy() noexcept;
 
     [[nodiscard]] bool IsOpen() const noexcept;
+
+    /** Registers the Win32 Settings window class (idempotent if already registered). */
+    [[nodiscard]] static bool RegisterWindowClass(HINSTANCE hinstance) noexcept;
+
+    /** Win32 window procedure; handles WM_NCCREATE via DefWindowProcW so titlebar caption persists. */
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
 private:
     template <typename T>
@@ -107,7 +116,6 @@ private:
         T* ptr_ = nullptr;
     };
 
-    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
     void ResizeWebViewToClient() noexcept;
     void StartWebViewInitialization();
     void AttachControllerAndNavigate(ICoreWebView2Controller* controller);
