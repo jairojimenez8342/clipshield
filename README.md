@@ -142,6 +142,15 @@ ctest --test-dir build --output-on-failure
 
 ---
 
+## Feedback, Roadmap & Contributing
+
+- **Bugs or false positives:** Open a [Bug Report](https://github.com/jairojimenez8342/clipshield/issues/new?template=bug_report.yml) (please use dummy values, never real secrets).
+- **Feature requests, custom detectors & Pro/Teams ideas:** Join [GitHub Discussions](https://github.com/jairojimenez8342/clipshield/discussions).
+- **Security vulnerabilities:** Report privately via [GitHub Security Advisories](https://github.com/jairojimenez8342/clipshield/security/advisories/new).
+- **WinGet status:** Initial `v1.0.0` submission is tracked in [microsoft/winget-pkgs#491863](https://github.com/microsoft/winget-pkgs/pull/491863).
+
+---
+
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [SECURITY.md](SECURITY.md).
